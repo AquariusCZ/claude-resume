@@ -6,7 +6,7 @@ using Xunit;
 namespace AiResume.Tests;
 
 /// <summary>
-/// S5-C 布防周期状态机测试:全路径/周期隔离/节奏/refire 防护/完成语义/持久化 round-trip。
+/// S5-C 续跑周期状态机测试:全路径/周期隔离/节奏/refire 防护/完成语义/持久化 round-trip。
 /// 注入假时钟与临时 SQLite,不触碰生产状态。
 /// </summary>
 [Collection(SqliteCollection.Name)]
@@ -132,7 +132,7 @@ public sealed class CheckerCycleTests : IDisposable
         Assert.False(cycle.OnLimited(config, state, Probe("limited")));
         Assert.False(state.SawLimited);
 
-        // 解除布防:config.enabled=false → 失效。
+        // 停止续跑:config.enabled=false → 失效。
         config.ArmCycleId = "cycle-1";
         config.Enabled = false;
         Assert.False(cycle.TestCycleActive(config, state.CycleId));
@@ -165,6 +165,25 @@ public sealed class CheckerCycleTests : IDisposable
 
         // 幂等:已对齐 → true 不重置。
         Assert.True(cycle.Initialize(config, state));
+    }
+
+    [Fact]
+    public void 新周期马上判定_上一轮的探测时间不拖住它_同一周期仍按间隔()
+    {
+        var cycle = NewCycle();
+        var config = Config();
+        var state = CheckerState.CreateDefault();
+        state.CycleId = "old-cycle";
+        state.LastProbeUtc = _now;
+        Assert.False(cycle.ShouldProbe(config, state), "间隔没到,旧周期不探测");
+
+        Assert.True(cycle.Initialize(config, state));
+        Assert.True(cycle.ShouldProbe(config, state), "刚开启续跑的新周期下一拍就判定");
+
+        // 同一周期内照旧按间隔:幂等的 Initialize 不能把探测时间清掉,否则每一拍都打额度接口
+        state.LastProbeUtc = _now;
+        Assert.True(cycle.Initialize(config, state));
+        Assert.False(cycle.ShouldProbe(config, state));
     }
 
     [Fact]

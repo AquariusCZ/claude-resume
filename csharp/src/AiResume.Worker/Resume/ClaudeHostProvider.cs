@@ -22,7 +22,7 @@ public static class ClaudeHostProvider
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
         if (File.Exists(Path.Combine(managed, "managed-settings.json")) ||
             Directory.Exists(Path.Combine(managed, "managed-settings.d")) ||
-            File.Exists(Path.Combine(root, "remote-settings.json")) ||
+            HasRemoteSettings(Path.Combine(root, "remote-settings.json")) ||
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CODE_REMOTE_SETTINGS_PATH")))
             throw new InvalidOperationException("Claude 存在组织管理设置，当前不能核实供应商固定与组织策略是否兼容");
         foreach (RegistryKey hive in new[] { Registry.LocalMachine, Registry.CurrentUser })
@@ -52,6 +52,27 @@ public static class ClaudeHostProvider
                 name is "ANTHROPIC_UNIX_SOCKET" or "ANTHROPIC_CUSTOM_HEADERS" ||
                 name.StartsWith("CLAUDE_CODE_HOST_", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Claude 使用尚不能固定的路由或认证模式，请通过原客户端续跑");
+        }
+    }
+
+    /// <summary>
+    /// 配置根下的 remote-settings.json 是 Claude Code 缓存的组织远程设置。没有组织设置时它也会写一个空对象 {}
+    /// (2026-11-03 实测:第一次真实续跑时续跑进程自己写出 2 字节的 {}),只看文件在不在的话,
+    /// 第一次续跑成功之后所有开启续跑与续跑都会被挡住。空对象才算没有;读不出、解析不了的一律按有(不能核实就不放行)。
+    /// </summary>
+    public static bool HasRemoteSettings(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            // Claude Code 可能正在改写它:共享读写与删除打开。
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using JsonDocument document = JsonDocument.Parse(stream);
+            return document.RootElement.ValueKind != JsonValueKind.Object || document.RootElement.EnumerateObject().Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return true;
         }
     }
 

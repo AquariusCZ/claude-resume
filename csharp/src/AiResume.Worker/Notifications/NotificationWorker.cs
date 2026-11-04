@@ -57,7 +57,7 @@ public sealed class NotificationWorker : BackgroundService
                     AiResume.Core.ProductConfig config = configStore.Load();
                     return CompletionNotifier.IsSourceEnabled(source, config.NotifySources, config.NotifyIntentRecorded);
                 },
-                // Claude Code 事件定稿前核对:会话落没落盘、限额周期、会话名、布防快照(只读)。
+                // Claude Code 事件定稿前核对:会话落没落盘、限额周期、会话名、自动续跑快照(只读)。
                 facts: new NotifyFacts());
             _logger.LogInformation(
                 "worker.notify.channel_init larkCli={LarkCli} credentialSource={CredentialSource}",

@@ -26,7 +26,7 @@
     <ProjectReference Include="..\..\src\AiResume.LarkCli\AiResume.LarkCli.csproj" />
     <!-- S8-D:hook 处理器的抑制判定/事件 ID/幂等写入需要单元测试覆盖 -->
     <ProjectReference Include="..\..\src\AiResume.Hook\AiResume.Hook.csproj" />
-    <!-- S7-D:布防是产品核心控制面,ControlPlaneBridge 的 arm.get/arm.set 需要覆盖 -->
+    <!-- S7-D:开启续跑是产品核心控制面,ControlPlaneBridge 的 arm.get/arm.set 需要覆盖 -->
     <ProjectReference Include="..\..\src\AiResume.Gui\AiResume.Gui.csproj" />
   </ItemGroup>
 </Project>

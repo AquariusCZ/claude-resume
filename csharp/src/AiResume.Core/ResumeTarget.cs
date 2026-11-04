@@ -3,8 +3,8 @@ using System.Text.Json.Serialization;
 namespace AiResume.Core;
 
 /// <summary>
-/// 一次布防固定的执行目标。只持久化身份指纹与模型 ID，绝不包含凭据。
-/// 供应商、账号或端点改变时必须重新布防；目录刷新不能重写当前周期。
+/// 一次开启续跑时固定的执行目标。只持久化身份指纹与模型 ID，绝不包含凭据。
+/// 供应商、账号或端点改变时必须重新开启续跑；目录刷新不能重写当前周期。
 /// <see cref="ModelId"/> 是默认模型：项目自己的 <see cref="ProjectRef.ModelId"/> 优先。
 /// </summary>
 public sealed record ResumeTarget
@@ -29,7 +29,7 @@ public sealed record ResumeTarget
         ProviderId.Length > 0 && ProviderIdentity.Length > 0 &&
         Agent is "claudecode" or "codex" && ModelId.Length > 0;
 
-    /// <summary>项目实际续跑用的模型：项目级优先，旧配置退回布防目标的默认模型。</summary>
+    /// <summary>项目实际续跑用的模型：项目级优先，旧配置退回续跑目标的默认模型。</summary>
     public static string EffectiveModel(ProjectRef project, ResumeTarget? target) =>
         project.ModelId is { Length: > 0 } model ? model : target?.ModelId ?? string.Empty;
 

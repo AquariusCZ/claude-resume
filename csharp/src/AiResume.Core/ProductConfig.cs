@@ -11,11 +11,11 @@ public sealed class ProjectRef
 
     public string Path { get; set; } = string.Empty;
 
-    /// <summary>布防时固定的原生会话 UUID，执行时禁止用全局 --last 猜测。</summary>
+    /// <summary>开启续跑时固定的原生会话 UUID，执行时禁止用全局 --last 猜测。</summary>
     public string SessionId { get; set; } = string.Empty;
 
     /// <summary>
-    /// 本项目续跑用的模型调用 ID,布防时冻结。默认跟随该会话最近一次真实应答的模型，
+    /// 本项目续跑用的模型调用 ID,开启续跑时冻结。默认跟随该会话最近一次真实应答的模型，
     /// 用户可逐项目改选;多个项目可以指向同一个模型(共用同一份额度证据)。
     /// 空 = 旧配置，沿用 <see cref="ResumeTarget.ModelId"/>。
     /// </summary>
@@ -25,6 +25,16 @@ public sealed class ProjectRef
 
     /// <summary>session(跟随会话)/ user(手选)/ default(会话模型不在目录时退回默认模型)。</summary>
     public string ModelSource { get; set; } = string.Empty;
+}
+
+/// <summary>收件人显示名与认出它时的 open_id(见 <see cref="ProductConfig.NotifyRecipientLabel"/>)。</summary>
+public sealed class NotifyRecipientLabel
+{
+    public string OpenId { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public DateTimeOffset ObservedAtUtc { get; set; }
 }
 
 /// <summary>
@@ -71,7 +81,7 @@ public sealed class ProductConfig
 
     public string ResumeModel { get; set; } = string.Empty;
 
-    /// <summary>布防时固定的供应商、账号和实际模型；旧配置缺失时需重新布防。</summary>
+    /// <summary>开启续跑时固定的供应商、账号和实际模型；旧配置缺失时需重新开启续跑。</summary>
     public ResumeTarget? ResumeTarget { get; set; }
 
     public string ResumePrompt { get; set; } = "continue";
@@ -116,6 +126,13 @@ public sealed class ProductConfig
     /// 所以收件人必须是明文配置，投递路径不得为了它去解任何密文。
     /// </summary>
     public string NotifyRecipientOpenId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 收件人在飞书里的名字,只给界面认人用(「发给 张三」);投递不读它,也不进投递设置指纹。
+    /// 名字连同认出它时的 open_id 一起存:与 <see cref="NotifyRecipientOpenId"/> 对不上就作废,绝不把旧名字挂到新收件人上。
+    /// 来源只有本机 <c>lark-cli auth list</c>(不联网、不刷新令牌),不收前端传来的名字。
+    /// </summary>
+    public NotifyRecipientLabel? NotifyRecipientLabel { get; set; }
 
     /// <summary>
     /// 子代理额度预检(ADR-0008)的意图:用户想用哪个模式,<c>off</c> / <c>observe</c> / <c>shadow</c> / <c>enforce</c>。

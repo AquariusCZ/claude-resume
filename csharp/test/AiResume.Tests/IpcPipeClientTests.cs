@@ -33,6 +33,42 @@ public sealed class IpcPipeClientTests
     }
 
     [Fact]
+    public async Task Ping_自报路径与启动时间_install据此认出新Worker()
+    {
+        string pipeName = UniquePipeName();
+        await using var server = new NamedPipeServer(new FakeOrchestrator(), EmptyRuns, pipeName);
+        await server.StartAsync(CancellationToken.None);
+
+        using var client = new PipeClient(pipeName, TimeSpan.FromSeconds(2));
+        WorkerPingInfo? ping = await client.PingIdentityAsync(CancellationToken.None);
+
+        Assert.NotNull(ping);
+        Assert.Equal(Environment.ProcessId, ping.ProcessId);
+        Assert.Equal(Environment.ProcessPath, ping.ExecutablePath);
+        long started = new DateTimeOffset(System.Diagnostics.Process.GetCurrentProcess().StartTime).ToUnixTimeMilliseconds();
+        Assert.Equal(started, ping.StartedAtUnixMs);
+    }
+
+    [Fact]
+    public async Task 管道只授权当前用户_不留默认给Everyone的只读()
+    {
+        string pipeName = UniquePipeName();
+        await using var server = new NamedPipeServer(new FakeOrchestrator(), EmptyRuns, pipeName);
+        await server.StartAsync(CancellationToken.None);
+
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeAccessRights.ReadData | PipeAccessRights.WriteAttributes | PipeAccessRights.ReadPermissions,
+            PipeOptions.None, System.Security.Principal.TokenImpersonationLevel.None, HandleInheritability.None);
+        await pipe.ConnectAsync(2000);
+
+        System.Security.Principal.SecurityIdentifier me = System.Security.Principal.WindowsIdentity.GetCurrent().User!;
+        System.Security.AccessControl.AuthorizationRuleCollection rules = pipe.GetAccessControl()
+            .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(System.Security.Principal.SecurityIdentifier));
+        PipeAccessRule rule = Assert.Single(rules.Cast<PipeAccessRule>());
+        Assert.Equal(me, rule.IdentityReference);
+        Assert.Equal(PipeAccessRights.FullControl, rule.PipeAccessRights & PipeAccessRights.FullControl);
+    }
+
+    [Fact]
     public async Task Ping_NoServer_ThrowsTimeout()
     {
         using var client = new PipeClient(UniquePipeName(), TimeSpan.FromMilliseconds(ShortTimeoutMs));

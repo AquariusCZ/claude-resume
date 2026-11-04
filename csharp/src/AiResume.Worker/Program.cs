@@ -23,6 +23,11 @@ if (args.Length > 0 && args[0] == "internal-agent-run")
     return await AgentExecCommand.RunAsync(args);
 }
 
+// 环境只认用户自己的配置:从某个 Claude 会话里 install、notify 或手动启动常驻服务时,丢掉那个会话注入的
+// CLAUDE* / ANTHROPIC_* / MCP_* 等变量(见 SessionEnvironment)。子命令也要对齐,否则会话里的 CLAUDE_CONFIG_DIR
+// 会让它们写到另一个配置根,和之后的常驻服务对不上。internal-agent-run 例外:它的环境由 Worker 精确给定。
+IReadOnlyList<string> alignedEnvironment = SessionEnvironment.AlignToUserConfiguration();
+
 // 开始菜单 + 开机自启快捷方式。Worker 自启是产品功能的一部分:
 // 续跑编排跑在本进程里,没有启动入口就等于装了不会跑。
 if (args.Length > 0 && string.Equals(args[0], "shortcuts", StringComparison.OrdinalIgnoreCase))
@@ -164,7 +169,16 @@ if (Environment.GetEnvironmentVariable("AIRESUME_TEST_GC_SAMPLE") == "1")
     builder.Services.AddHostedService<TestGcSampleHook>();
 }
 
-await builder.Build().RunAsync();
+IHost host = builder.Build();
+if (alignedEnvironment.Count > 0)
+{
+    // 只记变量名:值里可能有会话令牌。
+    host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("AiResume.Worker.Startup").LogInformation(
+        "worker.environment.aligned 丢掉或改回父进程注入的会话变量 {Count} 个:{Names}",
+        alignedEnvironment.Count, string.Join(",", alignedEnvironment));
+}
+
+await host.RunAsync();
 return 0;
 
 /// <summary>随宿主生命周期启动/停止 Named Pipe 服务端。</summary>

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace AiResume.Core;
 
 /// <summary>
-/// S5-C 布防周期状态(契约)。语义对齐现役 Get-CcuState(checker.ps1 + lib.ps1):
+/// S5-C 续跑周期状态(契约)。语义对齐现役 Get-CcuState(checker.ps1 + lib.ps1):
 /// phase=idle/waiting/resuming/done;cycleId 变化即周期失效;realReset 字段只取服务端
 /// 精确值(禁止本地估算);sawLimited/limitedRefires 支撑限流节奏与误判死循环防护。
 /// </summary>
@@ -21,10 +21,10 @@ public sealed class CheckerState
     public const string PhaseDone = "done";
     public const string PhaseBlocked = "blocked";
 
-    /// <summary>当前布防阶段:idle/waiting/resuming/done/blocked。</summary>
+    /// <summary>当前开启续跑阶段:idle/waiting/resuming/done/blocked。</summary>
     public string Phase { get; set; } = PhaseIdle;
 
-    /// <summary>布防周期 id(armCycleId 的 shadow 镜像);周期变化即失效。</summary>
+    /// <summary>续跑周期 id(armCycleId 的 shadow 镜像);周期变化即失效。</summary>
     public string CycleId { get; set; } = string.Empty;
 
     /// <summary>本周期是否观测到过限流(决定恢复后是否触发续跑)。</summary>
@@ -45,7 +45,7 @@ public sealed class CheckerState
     /// </summary>
     public Dictionary<string, int>? ProjectLimitedRefires { get; set; }
 
-    /// <summary>本周期已经出现不可自动重放的结果;必须解除并重新布防后才能再次续跑。</summary>
+    /// <summary>本周期已经出现不可自动重放的结果;必须停止并重新开启续跑后才能再次续跑。</summary>
     public bool ReplayBlocked { get; set; }
 
     /// <summary>服务端精确 5 小时重置时间(仅限流/接近限流时由探测下发)。</summary>
@@ -81,13 +81,13 @@ public sealed class CheckerState
     /// <summary>与 <see cref="ActiveRunId"/> 绑定的项目路径。</summary>
     public string ActiveProjectPath { get; set; } = string.Empty;
 
-    /// <summary>已请求终止但尚未确认退出的精确 RunId;跨布防周期保留。</summary>
+    /// <summary>已请求终止但尚未确认退出的精确 RunId;跨续跑周期保留。</summary>
     public string PendingCancellationRunId { get; set; } = string.Empty;
 
     /// <summary>待确认终止进程原属的项目路径。</summary>
     public string PendingCancellationProjectPath { get; set; } = string.Empty;
 
-    /// <summary>待确认终止进程原属的布防周期。</summary>
+    /// <summary>待确认终止进程原属的续跑周期。</summary>
     public string PendingCancellationCycleId { get; set; } = string.Empty;
 
     public static CheckerState CreateDefault() => new();

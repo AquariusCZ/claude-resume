@@ -11,19 +11,19 @@ namespace AiResume.Worker.Notifications;
 public sealed record LimitFacts(string? LimitType, DateTimeOffset? ResetsAtUtc, string? Model);
 
 /// <summary>
-/// 布防里的一个项目:固定的会话、一次性布防这一轮是否已处理过它(续上或已在别处继续),
-/// 以及引擎是否已判定它要重新布防才会续(账号变化、目标未绑定、模型认不出模型族)。
+/// 开启续跑里的一个项目:固定的会话、一次性续跑这一轮是否已处理过它(续上或已在别处继续),
+/// 以及引擎是否已判定它要重新开启续跑才会续(账号变化、目标未绑定、模型认不出模型族)。
 /// </summary>
 public sealed record ArmedProject(string Path, string SessionId, bool Handled, bool NeedsRearm = false);
 
 /// <summary>
-/// 投递那一刻的布防快照。<paramref name="Stopped"/> = 本轮出现过不可自动重放的结果,
-/// 必须解除并重新布防才会再续(<c>ReplayBlocked</c> 或项目状态落在成功/待续/已在别处继续/运行中之外);
-/// 已布防但配置里 <c>enabled=false</c> 时引擎同样不续,也记为 Stopped。
+/// 投递那一刻的自动续跑快照。<paramref name="Stopped"/> = 本轮出现过不可自动重放的结果,
+/// 必须停止并重新开启续跑才会再续(<c>ReplayBlocked</c> 或项目状态落在成功/待续/已在别处继续/运行中之外);
+/// 已开启续跑但配置里 <c>enabled=false</c> 时引擎同样不续,也记为 Stopped。
 /// </summary>
 public sealed record ArmSnapshot(bool Armed, bool Continuous, bool Stopped, IReadOnlyList<ArmedProject> Projects)
 {
-    /// <summary>布防目标或账号已不对:要重新布防才会续(引擎只会一直等)。</summary>
+    /// <summary>续跑目标或账号已不对:要重新开启续跑才会续(引擎只会一直等)。</summary>
     public const string HoldRearm = "rearm";
 
     /// <summary>Claude 登录失效、没有凭据或凭据挪进了 Windows 凭据管理器:/login 之前读不到额度,不会续。</summary>
@@ -36,11 +36,11 @@ public sealed record ArmSnapshot(bool Armed, bool Continuous, bool Stopped, IRea
     public string? Hold { get; init; }
 }
 
-/// <summary>布防目标对应的供应商此刻的账号:agent、账号身份指纹、凭据不可用的原因码(都不含凭据实值)。</summary>
+/// <summary>续跑目标对应的供应商此刻的账号:agent、账号身份指纹、凭据不可用的原因码(都不含凭据实值)。</summary>
 public sealed record ProviderAccount(string Agent, string Identity, string? CredentialFailure);
 
 /// <summary>
-/// 投递端给 Claude Code 通知定稿前要核对的外部事实:会话落没落盘、撞的是哪个限额、会话叫什么、AI Resume 布没布防。
+/// 投递端给 Claude Code 通知定稿前要核对的外部事实:会话落没落盘、撞的是哪个限额、会话叫什么、AI Resume 布没开启续跑。
 /// 每一项都允许回答「不知道」(null):投递端据此不过滤、不合并,文案写「未核实」,绝不猜一个肯定的说法。
 /// 生产实现 <see cref="NotifyFacts"/>;测试注入假实现。
 /// </summary>
@@ -55,7 +55,7 @@ public interface INotifyFacts
     /// <summary>会话名(桌面端侧栏标题、/rename);没有或读不了 → null。只进消息,不进日志。</summary>
     string? SessionName(string? sessionId, string? transcriptPath);
 
-    /// <summary>布防快照;配置或状态库读不了 → null。</summary>
+    /// <summary>自动续跑快照;配置或状态库读不了 → null。</summary>
     ArmSnapshot? ReadArm();
 }
 
@@ -190,8 +190,8 @@ public sealed class NotifyFacts : INotifyFacts
         ProjectNames.SessionName(sessionId, transcriptPath, _claudeRoot);
 
     /// <summary>
-    /// 配置读不了、损坏,或已布防但状态库读不了 → null(不能把「不知道」说成「未布防」)。
-    /// 已布防时另判引擎此刻是否只会一直等:目标或账号不对(要重新布防)、Claude 登录失效、续跑监视卡住。
+    /// 配置读不了、损坏,或已开启续跑但状态库读不了 → null(不能把「不知道」说成「未开启续跑」)。
+    /// 已开启续跑时另判引擎此刻是否只会一直等:目标或账号不对(要重新开启续跑)、Claude 登录失效、续跑监视卡住。
     /// </summary>
     public ArmSnapshot? ReadArm()
     {
@@ -206,7 +206,7 @@ public sealed class NotifyFacts : INotifyFacts
             return new ArmSnapshot(false, config.Continuous, false, []);
         }
 
-        // 已布防却 enabled=false(手改或更早的配置):引擎不会续,界面仍显示已布防——按本轮已停止说,重新布防即恢复。
+        // 已开启续跑却 enabled=false(手改或更早的配置):引擎不会续,界面仍显示已开启续跑——按本轮已停止说,重新开启续跑即恢复。
         if (!config.Enabled)
         {
             return new ArmSnapshot(true, config.Continuous, true, []);
@@ -215,7 +215,7 @@ public sealed class NotifyFacts : INotifyFacts
         CheckerState state;
         try
         {
-            // 已布防却没有状态库:不知道这一轮走到哪了。也不能顺手打开——SQLite 会就地建一个空库。
+            // 已开启续跑却没有状态库:不知道这一轮走到哪了。也不能顺手打开——SQLite 会就地建一个空库。
             if (!File.Exists(_databasePath))
             {
                 return null;
@@ -228,7 +228,7 @@ public sealed class NotifyFacts : INotifyFacts
             return null;
         }
 
-        // 状态库还停在上一轮(新一轮刚布防、引擎还没初始化):上一轮的结论都不算数。
+        // 状态库还停在上一轮(新一轮刚开启续跑、引擎还没初始化):上一轮的结论都不算数。
         bool sameCycle = string.Equals(state.CycleId, config.ArmCycleId, StringComparison.Ordinal);
         bool stopped = sameCycle && (state.ReplayBlocked || state.Phase == CheckerState.PhaseBlocked ||
             state.ProjectStatus?.Values.Any(status => status is not ("success" or "limited" or "continued-elsewhere" or "running")) == true);
@@ -238,7 +238,7 @@ public sealed class NotifyFacts : INotifyFacts
                 ProjectNote? note = sameCycle ? ProjectPaths.Find(state.ProjectNotes, project.Path) : null;
                 return new ArmedProject(project.Path, project.SessionId,
                     sameCycle && ProjectPaths.Find(state.ProjectStatus, project.Path) is "success" or "continued-elsewhere",
-                    // 与界面「需要重新布防」同一判据(index.html 的 beaconModel):不会自己好的额度原因。
+                    // 与界面「需要重新开启续跑」同一判据(index.html 的 beaconModel):不会自己好的额度原因。
                     note is { Reason: "quota:provider-changed" or "quota:target-unbound" } or
                         { Reason: "quota:unknown", Detail: "model-invalid" });
             })
@@ -256,8 +256,8 @@ public sealed class NotifyFacts : INotifyFacts
     }
 
     /// <summary>
-    /// 布防目标此刻还成不成立(与续跑取证同一判据:<c>ProviderResumeProbe</c> / <c>ProviderCatalogService.CheckModelsAsync</c>):
-    /// 目标无效、供应商不在了、agent 或账号身份变了 → 要重新布防;Claude 登录失效 → /login 之前不会续。
+    /// 续跑目标此刻还成不成立(与续跑取证同一判据:<c>ProviderResumeProbe</c> / <c>ProviderCatalogService.CheckModelsAsync</c>):
+    /// 目标无效、供应商不在了、agent 或账号身份变了 → 要重新开启续跑;Claude 登录失效 → /login 之前不会续。
     /// 账号读不出(令牌待续期、全局配置正被改写)只是等待,不下结论。
     /// </summary>
     private string? TargetHold(ProductConfig config)

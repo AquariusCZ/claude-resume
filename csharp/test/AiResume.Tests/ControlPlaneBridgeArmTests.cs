@@ -115,7 +115,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 初始未布防时_arm_get_返回未布防且selected为空()
+    public async Task 初始未开启续跑时_arm_get_返回未开启续跑且selected为空()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -136,7 +136,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防后_返回armed为true且selected顺序一致_cycleId非空()
+    public async Task 开启续跑后_返回armed为true且selected顺序一致_cycleId非空()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -161,7 +161,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防把逐项目模型交给绑定并回带提示_arm_get逐项目说明模型与等待原因()
+    public async Task 开启续跑把逐项目模型交给绑定并回带提示_arm_get逐项目说明模型与等待原因()
     {
         IReadOnlyDictionary<string, string>? received = null;
         var bridge = new ControlPlaneBridge(
@@ -217,7 +217,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
         Assert.Equal("等额度", rows[0].GetProperty("reasonText").GetString());
         Assert.Equal("Fable 周额度已用尽", rows[0].GetProperty("hint").GetString());
         Assert.Equal(1_800_000_000, rows[0].GetProperty("resetAtUnix").GetInt64());
-        Assert.Equal("会话开着 · 关闭后续跑", rows[1].GetProperty("reasonText").GetString());
+        Assert.Equal("会话开着 · 关掉才续跑", rows[1].GetProperty("reasonText").GetString());
         Assert.StartsWith("会话开在 Claude 桌面端", rows[1].GetProperty("hint").GetString());
         Assert.Equal("waiting", rows[1].GetProperty("category").GetString());
         Assert.True(got.GetProperty("workerRunning").GetBoolean());
@@ -246,7 +246,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防中有同名进程但常驻Worker不应答时不说监视中()
+    public async Task 续跑开启时有同名进程但常驻Worker不应答时不说监视中()
     {
         var bridge = CreateBridge(engineProcessDetector: () => true, workerPing: () => false);
         var store = new ProductConfigStore(_configDir);
@@ -263,7 +263,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防预演只读本地会话事实_不调用绑定()
+    public async Task 开启续跑预演只读本地会话事实_不调用绑定()
     {
         bool bound = false;
         var bridge = new ControlPlaneBridge(
@@ -271,7 +271,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
             stateStore: new ProductStateStore(_dbPath),
             engineProcessDetector: () => true,
             activeResumeDetector: _ => false,
-            resumeBinding: (_, _, _, _, _, _) => { bound = true; throw new InvalidOperationException("预演不得布防"); },
+            resumeBinding: (_, _, _, _, _, _) => { bound = true; throw new InvalidOperationException("预演不得开启续跑"); },
             resumePreview: (provider, paths) => paths.Select(p => new AiResume.Worker.Resume.ProjectPreview(
                 p, Path.GetFileName(p), "00000000-0000-4000-8000-000000000001", "claude-opus-5-5", "interrupted", "five_hour",
                 DateTimeOffset.FromUnixTimeSeconds(1_800_000_000), DateTimeOffset.FromUnixTimeSeconds(1_799_990_000), "in-use", "claude-desktop", null)).ToArray());
@@ -289,7 +289,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防后重建桥_状态仍为已布防_证明落盘()
+    public async Task 开启续跑后重建桥_状态仍为已开启续跑_证明落盘()
     {
         // Arrange
         var bridge1 = CreateBridge();
@@ -312,7 +312,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 连续两次布防_cycleId必须不同()
+    public async Task 连续两次开启续跑_cycleId必须不同()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -337,7 +337,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 解除布防后_armed为false且cycleId为空串()
+    public async Task 停止续跑后_armed为false且cycleId为空串()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -362,7 +362,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 空paths布防_返回error且配置仍为未布防()
+    public async Task 空paths开启续跑_返回error且配置仍为未开启续跑()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -382,7 +382,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防带continuous_true_返回continuous为true()
+    public async Task 开启续跑带continuous_true_返回continuous为true()
     {
         // Arrange
         var bridge = CreateBridge();
@@ -401,7 +401,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防缺少续跑模型_原子拒绝且不改变配置()
+    public async Task 开启续跑缺少续跑模型_原子拒绝且不改变配置()
     {
         var store = new ProductConfigStore(_configDir);
         store.Update(config => config.ResumeModel = "opus");
@@ -425,7 +425,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     [InlineData("fable\nopus")]
     [InlineData("claude-opus-sonnet-5")]
     [InlineData("claude-fable-5\"&calc")]
-    public async Task 布防续跑模型非法_原子拒绝(string requestedModel)
+    public async Task 开启续跑模型非法_原子拒绝(string requestedModel)
     {
         var store = new ProductConfigStore(_configDir);
         store.Update(config => config.ResumeModel = "haiku");
@@ -453,7 +453,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     [InlineData("haiku", "haiku")]
     [InlineData("claude-fable-5", "claude-fable-5")]
     [InlineData("claude-3-5-sonnet-20241022", "claude-3-5-sonnet-20241022")]
-    public async Task 布防续跑模型规范化后原子持久化(string requestedModel, string expectedModel)
+    public async Task 开启续跑模型规范化后原子持久化(string requestedModel, string expectedModel)
     {
         string request = JsonSerializer.Serialize(new
         {
@@ -658,7 +658,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 重新布防后_arm_get不泄露旧周期状态()
+    public async Task 重新开启续跑后_arm_get不泄露旧周期状态()
     {
         // Arrange:配置已经进入新周期,Worker 尚未来得及初始化新状态。
         var configStore = new ProductConfigStore(_configDir);
@@ -696,7 +696,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 自动完成并解除布防后_arm_get隐藏已结束周期结果()
+    public async Task 自动完成并停止续跑后_arm_get隐藏已结束周期结果()
     {
         // Arrange
         var stateStore = new ProductStateStore(_dbPath);
@@ -779,7 +779,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 连续布防完成一轮后_arm_get仍显示当前周期结果()
+    public async Task 连续开启续跑完成一轮后_arm_get仍显示当前周期结果()
     {
         const string cycleId = "continuous-cycle";
         var configStore = new ProductConfigStore(_configDir);
@@ -817,7 +817,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 手动解除布防时_arm_get隐藏尚未完成的旧周期状态()
+    public async Task 手动停止续跑时_arm_get隐藏尚未完成的旧周期状态()
     {
         var stateStore = new ProductStateStore(_dbPath);
         CheckerState state = stateStore.Load();
@@ -839,7 +839,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 完成A后布防B并立即解除_不会重新展示A的结果()
+    public async Task 完成A后开启续跑B并立即解除_不会重新展示A的结果()
     {
         var stateStore = new ProductStateStore(_dbPath);
         CheckerState state = stateStore.Load();
@@ -993,7 +993,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 已布防但引擎进程无法核验时_返回状态未核实()
+    public async Task 已开启续跑但引擎进程无法核验时_返回状态未核实()
     {
         var configStore = new ProductConfigStore(_configDir);
         configStore.Update(config =>
@@ -1093,7 +1093,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 重新布防时旧周期ActiveRun仍存活_明确显示续跑仍在进行()
+    public async Task 重新开启续跑时旧周期ActiveRun仍存活_明确显示续跑仍在进行()
     {
         const string runId = "12345678-1234-1234-1234-1234567890ab";
         var configStore = new ProductConfigStore(_configDir);
@@ -1130,7 +1130,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 旧周期ActiveRun无法核验_重新布防后明确显示未确认()
+    public async Task 旧周期ActiveRun无法核验_重新开启续跑后明确显示未确认()
     {
         var configStore = new ProductConfigStore(_configDir);
         configStore.Update(config =>
@@ -1155,7 +1155,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 旧周期ActiveRun确认消失_重新布防后明确显示中断()
+    public async Task 旧周期ActiveRun确认消失_重新开启续跑后明确显示中断()
     {
         var configStore = new ProductConfigStore(_configDir);
         configStore.Update(config =>
@@ -1180,7 +1180,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 已解除布防但ActiveRun仍存活_不能显示成普通未布防()
+    public async Task 已停止续跑但ActiveRun仍存活_不能显示成普通未开启续跑()
     {
         var stateStore = new ProductStateStore(_dbPath);
         CheckerState state = stateStore.Load();
@@ -1258,7 +1258,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 已解除布防但待终止进程仍存活_明确显示终止待确认()
+    public async Task 已停止续跑但待终止进程仍存活_明确显示终止待确认()
     {
         var stateStore = new ProductStateStore(_dbPath);
         CheckerState state = stateStore.Load();
@@ -1276,7 +1276,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 已布防但Worker不在_待终止状态不能覆盖引擎停机告警()
+    public async Task 已开启续跑但Worker不在_待终止状态不能覆盖引擎停机告警()
     {
         var configStore = new ProductConfigStore(_configDir);
         configStore.Update(config =>
@@ -1334,7 +1334,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
 
         Assert.Equal(armed, payload.GetProperty("armed").GetBoolean());
         Assert.Equal(EngineVerdict.StateUnverified.ToString(), payload.GetProperty("engine").GetString());
-        Assert.Equal("布防状态暂时无法核实", payload.GetProperty("engineText").GetString());
+        Assert.Equal("续跑状态暂时无法核实", payload.GetProperty("engineText").GetString());
         Assert.Equal(string.Empty, payload.GetProperty("phase").GetString());
         Assert.False(payload.GetProperty("sawLimited").GetBoolean());
         Assert.Empty(payload.GetProperty("projectStatus").EnumerateArray());
@@ -1342,7 +1342,7 @@ public class ControlPlaneBridgeArmTests : IDisposable
     }
 
     [Fact]
-    public async Task 状态数据库损坏且已布防但Worker不在_引擎停机告警优先()
+    public async Task 状态数据库损坏且已开启续跑但Worker不在_引擎停机告警优先()
     {
         var configStore = new ProductConfigStore(_configDir);
         configStore.Update(config =>

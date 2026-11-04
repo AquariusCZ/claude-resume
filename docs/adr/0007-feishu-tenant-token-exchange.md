@@ -84,7 +84,7 @@ app_id 不存在 HTTP 200 `{"code":10014,"msg":"app id not exists"}`;缺参数 H
 - **E 让 lark-cli 自己换令牌，只换一种方式交出 App Secret**(上游盘点，二进制字符串，未在 S4U 实测):lark-cli 配置里的 `appSecret` 可以是明文字符串或
   `{source, id}` 引用(钥匙串报错时会提示「use file: reference in config to bypass keychain」);OpenClaw 绑定模式另有 env / file / exec 提供者。
   明文配置与文件引用要把 App Secret 明文落盘，比 DPAPI 机器范围 + ACL 更弱;env 引用要把 App Secret 交给子进程环境，越过本 ADR 的边界;
-  exec 提供者只在 OpenClaw 绑定模式下存在，要另建 openclaw.json 与私有配置;而 1.0.90 起 lark-cli 自己换来的令牌会缓存进钥匙串，升级后可能重新依赖 DPAPI。
+  exec 提供者只在 OpenClaw 绑定模式下存在，要另建 openclaw.json 与私有配置;而 1.0.90 起 lark-cli 自己换来的令牌可以缓存进钥匙串(勘误(2026-11-03):对 1.0.98 源码核对,这要显式开启,见上游 #2488,结论不受影响)，升级后可能重新依赖 DPAPI。
   所以「上游有」在这里不等于「能用」,仍按 §2 自己换令牌。
 
 ## 5. 验证

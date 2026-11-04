@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
+using AiResume.Core;
 using AiResume.Worker.Products;
 
 namespace AiResume.Worker.Notifications;
@@ -14,6 +15,9 @@ namespace AiResume.Worker.Notifications;
 /// 机器范围副本文件在，却解不开或格式坏了(换过机器、损坏、正被占用)。投递此时会拒发、不会改用钥匙串，
 /// 界面必须显红，不能凭历史成功显示可送达。
 /// </param>
+/// <param name="RecipientName">
+/// 收件人在飞书里的名字(本机 lark-cli 已登录用户里认出的);只在它属于当前 open_id 时才有,认不出为 null。
+/// </param>
 public sealed record NotifyChannelStatus(
     bool LarkCliFound,
     string CredentialSource,
@@ -23,7 +27,8 @@ public sealed record NotifyChannelStatus(
     string? RecipientMasked,
     DeliveryHealth? Health,
     bool? SettingsVerified = null,
-    bool CredentialUnreadable = false);
+    bool CredentialUnreadable = false,
+    string? RecipientName = null);
 
 /// <summary>「识别」收件人的结果:是否已按已保存机器人凭据的应用过滤。</summary>
 public sealed record RecipientCandidates(IReadOnlyList<LarkUserCandidate> Users, bool FilteredByApp);
@@ -197,7 +202,8 @@ public sealed class NotifyControlPlane
 
     public NotifyChannelStatus Describe()
     {
-        string recipient = NotifyRecipient.Normalize(_configStore.Load().NotifyRecipientOpenId);
+        ProductConfig config = _configStore.Load();
+        string recipient = NotifyRecipient.Normalize(config.NotifyRecipientOpenId);
         bool recipientSet = NotifyRecipient.IsValid(recipient);
         string? executable = _resolveExecutable();
         DeliveryHealth? health = DeliveryHealth.TryLoad(HealthPath);
@@ -216,8 +222,30 @@ public sealed class NotifyControlPlane
             health,
             settingsVerified,
             // 读不出时再确认文件还在(刚被清除不算坏)。
-            CredentialUnreadable: copyExists && appIdMasked is null && _credentials.Exists);
+            CredentialUnreadable: copyExists && appIdMasked is null && _credentials.Exists,
+            RecipientName: recipientSet ? NameFor(config, recipient) : null);
     }
+
+    /// <summary>名字只认它当初所属的那个 open_id:收件人换了(哪怕是经别的路径改的)就不回名字。</summary>
+    private static string? NameFor(ProductConfig config, string recipient) =>
+        config.NotifyRecipientLabel is { Name.Length: > 0 } label &&
+        string.Equals(NotifyRecipient.Normalize(label.OpenId), recipient, StringComparison.Ordinal)
+            ? label.Name
+            : null;
+
+    /// <summary>
+    /// 从本机 lark-cli 已登录的用户里认出这个 open_id 的名字(<c>auth list</c>:只读配置与钥匙串,不联网)。
+    /// open_id 本身按应用隔离、不会跨应用重名,按它精确比对即可。认不出、lark-cli 不在或调用失败都返回 null。
+    /// </summary>
+    private async Task<string?> LookupNameAsync(string openId, CancellationToken ct)
+    {
+        IReadOnlyList<LarkUserCandidate> users = await _channel.ListUsersAsync(ct).ConfigureAwait(false);
+        string? name = users.FirstOrDefault(user => string.Equals(user.UserOpenId, openId, StringComparison.Ordinal))?.UserName?.Trim();
+        return string.IsNullOrEmpty(name) ? null : name.Length > MaxNameLength ? name[..MaxNameLength] : name;
+    }
+
+    // 名字只用于显示:超长就截断,免得一条异常数据把界面撑坏。
+    private const int MaxNameLength = 64;
 
     /// <summary>
     /// 诊断通道(在线，只读),用投递实际会用的凭据来源：有副本时真实换令牌并调一次机器人接口，再附 lark-cli doctor;
@@ -280,7 +308,11 @@ public sealed class NotifyControlPlane
         return Describe();
     }
 
-    public NotifyChannelStatus SetRecipient(string? openId)
+    /// <summary>
+    /// 保存收件人,顺手从 lark-cli 已登录用户里认出他的名字(只为界面显示)。认不出照样保存——名字只是给人看的,
+    /// 不能挡住投递设置;同一个人重存时保留原来认出的名字,换了人就清掉旧名字。
+    /// </summary>
+    public async Task<NotifyChannelStatus> SetRecipientAsync(string? openId, CancellationToken ct)
     {
         string normalized = NotifyRecipient.Normalize(openId);
         if (!NotifyRecipient.IsValid(normalized))
@@ -288,7 +320,42 @@ public sealed class NotifyControlPlane
             throw new ArgumentException("收件人应为 ou_ 开头的 open_id(可点「识别」从 lark-cli 读取)。");
         }
 
-        _configStore.Update(config => config.NotifyRecipientOpenId = normalized);
+        string? name = await LookupNameAsync(normalized, ct).ConfigureAwait(false);
+        _configStore.Update(config =>
+        {
+            config.NotifyRecipientOpenId = normalized;
+            if (name is not null)
+            {
+                config.NotifyRecipientLabel = new NotifyRecipientLabel { OpenId = normalized, Name = name, ObservedAtUtc = DateTimeOffset.UtcNow };
+            }
+            else if (NameFor(config, normalized) is null)
+            {
+                config.NotifyRecipientLabel = null;
+            }
+        });
+        return Describe();
+    }
+
+    /// <summary>
+    /// 已绑定却还不知道名字(升级前保存的、或保存时没认出)时补认一次。认出来之后只在收件人仍是同一个 open_id 时写入,
+    /// 期间被改成了别人就作废这次结果;已经有名字或认不出时不写配置。
+    /// </summary>
+    public async Task<NotifyChannelStatus> ResolveRecipientNameAsync(CancellationToken ct)
+    {
+        ProductConfig config = _configStore.Load();
+        string recipient = NotifyRecipient.Normalize(config.NotifyRecipientOpenId);
+        if (NotifyRecipient.IsValid(recipient) && NameFor(config, recipient) is null &&
+            await LookupNameAsync(recipient, ct).ConfigureAwait(false) is { } name)
+        {
+            _configStore.Update(current =>
+            {
+                if (string.Equals(NotifyRecipient.Normalize(current.NotifyRecipientOpenId), recipient, StringComparison.Ordinal))
+                {
+                    current.NotifyRecipientLabel = new NotifyRecipientLabel { OpenId = recipient, Name = name, ObservedAtUtc = DateTimeOffset.UtcNow };
+                }
+            });
+        }
+
         return Describe();
     }
 

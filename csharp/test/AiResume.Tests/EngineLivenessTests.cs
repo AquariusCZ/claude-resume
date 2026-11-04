@@ -9,7 +9,7 @@ namespace AiResume.Tests;
 /// <summary>
 /// 「监视中」凭什么说得出口(审计 A4)。
 ///
-/// 原缺陷:依据只有 <c>config.Armed</c> —— 一个用户点「布防」时写下、
+/// 原缺陷:依据只有 <c>config.Armed</c> —— 一个用户点「开启续跑」时写下、
 /// 此后不会因任何事情变回去的布尔值。把续跑 Worker 直接 kill 掉,
 /// 面板顶部照旧绿灯写着「监视中」。
 ///
@@ -32,7 +32,7 @@ public sealed class EngineLivenessTests
     }
 
     [Fact]
-    public void 没布防就是没布防()
+    public void 没开启续跑就是没开启续跑()
     {
         Assert.Equal(
             EngineVerdict.NotArmed,
@@ -40,7 +40,7 @@ public sealed class EngineLivenessTests
     }
 
     [Fact]
-    public void 布防了但引擎不在必须报出来()
+    public void 开启续跑了但引擎不在必须报出来()
     {
         Assert.Equal(
             EngineVerdict.NotRunning,
@@ -48,9 +48,9 @@ public sealed class EngineLivenessTests
     }
 
     [Fact]
-    public void 刚布防还没探过不算卡住()
+    public void 刚开启续跑还没探过不算卡住()
     {
-        // 报红会让每次布防后的头几分钟都在假警报,红灯很快就不值钱了。
+        // 报红会让每次开启续跑后的头几分钟都在假警报,红灯很快就不值钱了。
         Assert.Equal(
             EngineVerdict.Alive,
             EngineLiveness.Evaluate(armed: true, engineRunning: true, null, Now, 15));
@@ -126,9 +126,9 @@ public sealed class EngineLivenessTests
     }
 
     [Fact]
-    public void 没布防时引擎死活都不改结论()
+    public void 没开启续跑时引擎死活都不改结论()
     {
-        // 没布防就不该有人在盯,这时候报「引擎没运行」是噪音。
+        // 没开启续跑就不该有人在盯,这时候报「引擎没运行」是噪音。
         Assert.Equal(
             EngineVerdict.NotArmed,
             EngineLiveness.Evaluate(false, false, Now.AddDays(-9), Now, 15));
@@ -171,6 +171,21 @@ public sealed class EngineLivenessTests
 
         registry.Add(Entry(requested, childPid: 1234));
         Assert.True(EngineLiveness.TryDetectActiveOwnedProcess(requested, registry, probe));
+    }
+
+    [Fact]
+    public void 跨登录会话读不到启动时间时_程序名对得上就算还在跑_对不上仍是未核实()
+    {
+        RunId requested = RunId.New();
+        var registry = new MemoryRegistry();
+        registry.Add(Entry(requested, childPid: 1234));
+
+        // Worker 在 S4U 会话 0、控制面在交互会话:快照看得见进程,打不开句柄读启动时间
+        Assert.True(EngineLiveness.TryDetectActiveOwnedProcess(requested, registry, new FixedProbe(new ProcessProbeResult(ProcessLiveness.Alive, null, "cmd.exe"))));
+        // PID 被别的程序复用了:不能说还在跑
+        Assert.Null(EngineLiveness.TryDetectActiveOwnedProcess(requested, registry, new FixedProbe(new ProcessProbeResult(ProcessLiveness.Alive, null, "notepad.exe"))));
+        // 连程序名都拿不到:查询失败,仍是未核实
+        Assert.Null(EngineLiveness.TryDetectActiveOwnedProcess(requested, registry, new FixedProbe(new ProcessProbeResult(ProcessLiveness.Unknown, null, null))));
     }
 
     [Fact]

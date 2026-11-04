@@ -115,11 +115,13 @@ test('observe:提示、工具调用、派发原样交给 next,不加 context、�
 })
 
 test('shadow:并行批次先判断再预留,后到的看得见前面的预留;next 抛错时撤销预留', async () => {
-  const h = harness({ config: { mode: 'shadow', version: 1 }, rateLimits: () => fiveHour(80) })
+  // 余量要够三个都放得下:5 小时窗口的价格在美西工作日高峰(05–11 PT)约翻 2.3 倍,余量只有 20 点时
+  // 第二个起就放不下、按同批后缀直接判掉(不算窗口),这条断言会随跑测试的时刻时好时坏。
+  const h = harness({ config: { mode: 'shadow', version: 1 }, rateLimits: () => fiveHour(20) })
   const m = await load()
   m.use(h.api)
   await m.fire('session.start', START)
-  await m.fire('session.measure', { context: { window: 1_000_000 }, rateLimits: fiveHour(80), changed: ['rateLimits'] })
+  await m.fire('session.measure', { context: { window: 1_000_000 }, rateLimits: fiveHour(20), changed: ['rateLimits'] })
   let release: () => void = () => {}
   const gate = new Promise<void>(r => { release = r })
   const batch = [1, 2, 3].map(i => m.fire('agent.spawn', spawnEvent(i), async () => (await gate, { model: 'claude-opus-5-5', agentId: `a${i}` })))

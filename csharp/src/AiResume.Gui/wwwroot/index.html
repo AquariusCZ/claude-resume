@@ -169,7 +169,7 @@ button,select,input{font:inherit;color:inherit}
 .ch h2{font:1rem/1rem var(--ui);font-weight:normal;color:var(--ink);white-space:nowrap}
 .ch .n{color:var(--ink-3);white-space:nowrap}
 .ch .acts{margin-left:auto;display:flex;gap:4px}
-/* 供应商选择只在有两个以上可续跑供应商(且未布防)时出现;它决定每行模型下拉的目录 */
+/* 供应商选择只在有两个以上可续跑供应商(且未开启续跑)时出现;它决定每行模型下拉的目录 */
 .psel{display:flex;align-items:center;gap:6px;min-width:0;margin-left:8px;color:var(--ink-3);white-space:nowrap}
 .psel select{height:26px;min-width:0;max-width:240px;padding:0 4px 0 6px;border:1px solid var(--ctl);border-radius:0;background:var(--panel-hi);
   color:var(--ink);cursor:pointer}
@@ -237,11 +237,6 @@ button,select,input{font:inherit;color:inherit}
 .led.bad{background:var(--vermilion);border-color:var(--vermilion-deep)}
 .kv .k{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
 .kv .v{white-space:nowrap;color:var(--ink-2);text-align:right}
-/* 子代理预检一行:左边「模式 · 状态」与右边次数放不下时,次数折到下一行靠右,两边都不截断 */
-.kv.fold{display:flex;flex-wrap:wrap;column-gap:8px;row-gap:2px}
-.kv.fold .led{flex:none}
-.kv.fold .k{flex:0 1 auto}
-.kv.fold .v{margin-left:auto}
 #bgNote{white-space:pre-line}
 .kv .v.ok{color:var(--ok)} .kv .v.wait{color:var(--amber-deep)} .kv .v.bad{color:var(--alert)}
 .sw{appearance:none;width:32px;height:18px;padding:0;border:1px solid var(--ctl);background:var(--sunk);position:relative;cursor:pointer;
@@ -259,6 +254,11 @@ button,select,input{font:inherit;color:inherit}
 .note.warn{color:var(--amber-deep)}
 .note.bad{color:var(--alert)}
 .links{display:flex;gap:16px;margin-top:8px}
+/* 一块的末行:左边说明(发给谁、积压)、右边操作;放不下时操作整组折到下一行靠右,说明不被挤成两行 */
+.tail{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:16px;row-gap:2px;margin-top:6px}
+.tail .note{flex:0 0 auto;max-width:100%;margin-top:0}
+.tail .note:empty{display:none}
+.tail .links{margin-top:0;margin-left:auto}
 .lk{appearance:none;border:0;background:transparent;padding:0;cursor:pointer;color:var(--ink-2);border-bottom:1px solid var(--seam);font:1rem/1.5rem var(--ui);
   transition:color .12s var(--ease-out),border-color .12s var(--ease-out)}
 .lk:hover{color:var(--ink);border-bottom-color:var(--ink-2)}
@@ -308,6 +308,13 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
 #dlgBudget .modes{display:flex;gap:8px;flex-wrap:wrap}
 #dlgBudget .confirm{display:flex;align-items:center;gap:8px;color:var(--ink-2)}
 .chk{display:grid;grid-template-columns:8px minmax(0,1fr);gap:8px;align-items:center}
+/* 已保存的设置:标签 | 只读值 | 操作。值是看得见的文字,不是一个空输入框 */
+.sgrid{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px 12px;align-items:center;min-height:32px}
+.sgrid .lbl{grid-column:1;color:var(--ink-2);white-space:nowrap}
+.sgrid .val{min-width:0;color:var(--ink);overflow-wrap:anywhere}
+.sgrid .val.bad{color:var(--alert)}
+.fblock{display:flex;flex-direction:column;gap:10px}
+.dlg .grp{margin-top:8px;color:var(--ink-3)}
 .list{max-height:300px;overflow:auto;border:1px solid var(--line);background:var(--panel)}
 .list .it{display:flex;align-items:center;gap:8px;padding:4px 8px;border-bottom:1px dashed var(--line)}
 .list .it span{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -409,7 +416,7 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
   <div class="beacon" id="beacon" role="status" aria-live="polite">
     <span class="lamp"></span>
     <b id="armLine">正在读取状态</b>
-    <span id="phaseLine">等待布防状态核验</span>
+    <span id="phaseLine">等待续跑状态核验</span>
   </div>
 </header>
 
@@ -427,9 +434,9 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
     <div class="colhead" aria-hidden="true"><span></span><span>#</span><span>项目</span><span>续跑模型 / 状态</span><span></span></div>
     <div class="rows" id="rows" role="list"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>
     <div class="armbar">
-      <span class="sum" id="armSum">勾选项目并确认模型后布防</span>
+      <span class="sum" id="armSum">勾选项目并确认模型后开启续跑</span>
       <button class="btn" type="button" id="dryBtn" disabled>预览…</button>
-      <button class="btn primary" type="button" id="armBtn" disabled><span id="armLabel">布防</span><span class="spin" aria-hidden="true"></span></button>
+      <button class="btn primary" type="button" id="armBtn" disabled><span id="armLabel">开启续跑</span><span class="spin" aria-hidden="true"></span></button>
     </div>
   </section>
 
@@ -442,14 +449,13 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
     <section class="blk" aria-labelledby="ntTitle">
       <h2 id="ntTitle">完成通知<span class="aux">→ 飞书</span></h2>
       <div id="notifyRows"><div class="kv"><span class="led"></span><span class="k">检测中…</span><span class="v"></span></div></div>
-      <div class="kv" id="robotRow"><span class="led" id="robotLed"></span><span class="k">飞书机器人</span><span class="v" id="robotVal">读取中…</span></div>
-      <p class="note" id="robotNote"></p>
       <p class="note warn" id="extraHint" hidden></p>
-      <div class="links"><button class="lk" type="button" id="fsOpen">设置…</button><button class="lk" type="button" id="fsTest">发送测试</button></div>
+      <div class="kv" id="robotRow"><span class="led" id="robotLed"></span><span class="k">飞书机器人</span><span class="v" id="robotVal">读取中…</span></div>
+      <div class="tail"><p class="note" id="robotNote"></p><div class="links"><button class="lk" type="button" id="fsOpen">设置…</button><button class="lk" type="button" id="fsTest">发送测试</button></div></div>
     </section>
     <section class="blk" aria-labelledby="bgTitle">
-      <h2 id="bgTitle">子代理预检<button class="lk aux" type="button" id="bgOpen">详情与模式…</button></h2>
-      <div class="kv fold" id="bgRow"><span class="led" id="bgLed"></span><span class="k" id="bgHead">读取中…</span><span class="v" id="bgVal"></span></div>
+      <h2 id="bgTitle"><span title="Claude Code 派发子代理之前,先看额度够不够(判断在 Claude Code 里进行)">子代理预检</span><button class="lk aux" type="button" id="bgOpen">详情与模式…</button></h2>
+      <div class="kv" id="bgRow"><span class="led" id="bgLed"></span><span class="k" id="bgHead">读取中…</span><span class="v" id="bgVal"></span></div>
       <p class="note" id="bgNote" hidden></p>
     </section>
   </aside>
@@ -460,27 +466,41 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
 <dialog id="dlgFeishu" aria-labelledby="fsTitle">
   <form class="dlg" method="dialog">
     <h3 id="fsTitle">飞书通知设置</h3>
-    <p class="hint">任务完成、等你授权、额度恢复时，经官方 lark-cli 以机器人身份私信你。</p>
+    <p class="hint">任务完成、等你授权、额度恢复时，经官方 lark-cli(飞书命令行工具)以机器人身份私信你。</p>
     <div class="chk" id="fsStatus"><span class="led"></span><span>读取中…</span></div>
 
     <h4>机器人凭据</h4>
-    <div class="fgrid">
-      <label for="fsId">App ID</label><input id="fsId" type="text" autocomplete="off" spellcheck="false" placeholder="cli_…">
-      <label for="fsSecret">App Secret</label><input id="fsSecret" type="password" autocomplete="off" spellcheck="false" placeholder="开放平台「凭证与基础信息」">
+    <!-- 已保存时先给摘要:App ID 遮蔽显示,App Secret 永远读不回,只说已加密保存;点「更换…」才出输入框 -->
+    <div class="sgrid" id="fsCredSaved" hidden>
+      <span class="lbl">App ID</span><span class="val" id="fsCredApp">读取中…</span><button class="btn" type="button" id="fsCredEdit" hidden>更换…</button>
+      <span class="lbl">App Secret</span><span class="val" id="fsCredSecret"></span><button class="btn" type="button" id="fsClear" hidden>清除</button>
     </div>
-    <p class="hint">保存前向飞书换取令牌、再调一次机器人接口核验;经 Windows DPAPI(机器范围)加密存本机，存后界面读不回来。</p>
-    <div class="brow">
-      <button class="btn" type="button" id="fsImport" hidden>导入旧版凭据</button>
-      <button class="btn" type="button" id="fsClear" hidden>清除凭据</button>
-      <button class="btn primary" type="button" id="fsSave"><span>保存并验证</span><span class="spin" aria-hidden="true"></span></button>
+    <div class="fblock" id="fsCredForm" hidden>
+      <div class="fgrid">
+        <label for="fsId">App ID</label><input id="fsId" type="text" autocomplete="off" spellcheck="false" placeholder="cli_…">
+        <label for="fsSecret">App Secret</label><input id="fsSecret" type="password" autocomplete="off" spellcheck="false" placeholder="开放平台「凭证与基础信息」">
+      </div>
+      <p class="hint wait" id="fsCredHint" hidden></p>
+      <p class="hint">保存前向飞书换取令牌、再调一次机器人接口核验;经 Windows DPAPI(机器范围)加密存本机，存后界面读不回来。</p>
+      <div class="brow">
+        <button class="btn" type="button" id="fsImport" hidden>导入旧版凭据</button>
+        <button class="btn" type="button" id="fsCredCancel" hidden>取消</button>
+        <button class="btn primary" type="button" id="fsSave"><span>保存并验证</span><span class="spin" aria-hidden="true"></span></button>
+      </div>
     </div>
 
     <h4>收件人</h4>
-    <div class="fgrid">
-      <label for="fsRecipient">open_id</label>
-      <span class="row2"><input id="fsRecipient" type="text" autocomplete="off" spellcheck="false" placeholder="ou_…"><button class="btn" type="button" id="fsDetect"><span>识别</span><span class="spin" aria-hidden="true"></span></button><button class="btn" type="button" id="fsRecipientSave"><span>保存</span><span class="spin" aria-hidden="true"></span></button></span>
+    <div class="sgrid" id="fsRcptSaved" hidden>
+      <span class="lbl">发给</span><span class="val" id="fsRcptText">读取中…</span><button class="btn" type="button" id="fsRcptEdit" hidden>更换…</button>
     </div>
-    <div class="list" id="fsCandidates" hidden></div>
+    <div class="fblock" id="fsRcptForm" hidden>
+      <p class="hint wait" id="fsRcptHint" hidden></p>
+      <div class="fgrid">
+        <label for="fsRecipient">open_id</label>
+        <span class="row2"><input id="fsRecipient" type="text" autocomplete="off" spellcheck="false" placeholder="ou_…"><button class="btn" type="button" id="fsDetect"><span>识别</span><span class="spin" aria-hidden="true"></span></button><button class="btn" type="button" id="fsRecipientSave"><span>保存</span><span class="spin" aria-hidden="true"></span></button><button class="btn" type="button" id="fsRcptCancel" hidden>取消</button></span>
+      </div>
+      <div class="list" id="fsCandidates" hidden></div>
+    </div>
 
     <div class="brow split">
       <button class="btn" type="button" id="fsCheck"><span>诊断通道</span><span class="spin" aria-hidden="true"></span></button>
@@ -553,9 +573,9 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
   <form class="dlg" method="dialog">
     <h3 id="hpTitle">使用说明</h3>
     <p>1. 勾选要守护的项目。续跑模型默认跟随该会话最近使用的模型(↺),也可以逐个改选;多个项目可以共用一个模型,共用的项目受同一份额度约束。</p>
-    <p>2. 点「布防」。会话被用量上限打断后,额度一恢复就按队列逐个用原会话续跑;每个项目启动前都重新核验额度。</p>
+    <p>2. 点「开启续跑」。会话被用量上限打断后,额度一恢复就按队列逐个用原会话续跑;每个项目启动前都重新核验额度。</p>
     <p>3. 会话还开在 Claude Code 里时不会被重复续跑:额度恢复后先交给客户端自己继续,仍没继续时飞书提醒你(可在原会话或手机远程里继续)。</p>
-    <p>4. 一次性模式下每个项目最多续一次,全部完成后自动解除;连续模式(工具菜单)每次被打断都会续跑。</p>
+    <p>4. 一次性模式下每个项目最多续一次,全部完成后自动停止续跑;连续模式(工具菜单)每次被打断都会续跑。「停止续跑」只停后台的自动续跑,不影响你在客户端里的会话。</p>
     <div class="brow"><button class="btn" value="close">关闭</button></div>
   </form>
 </dialog>
@@ -624,7 +644,7 @@ const AR = (() => {
     };
   }
 
-  /** 卡在某个按模型窗口上的布防项目数:磁贴角标「N 项在等」把磁贴和队列行连起来。 */
+  /** 卡在某个按模型窗口上的续跑项目数:磁贴角标「N 项在等」把磁贴和队列行连起来。 */
   function waitingOn(arm, windowName) {
     if (!arm || !arm.armed) return 0;
     const needle = String(windowName).toLowerCase();
@@ -866,14 +886,122 @@ const AR = (() => {
     }
 
     // 应用标识放进机器人行的悬停说明(设置对话框里也有),主界面这一行只留收件人与积压，窄右栏一行放得下。
+    // why = 加上应用标识之前的那句原因,设置对话框的状态行用它(应用与收件人在对话框里各有一行)。
+    const why = robot.title;
     if (app) robot.title = [robot.title, app].filter(Boolean).join(' · ');
     const notes = [];
+    let noteTitle = '';
     if (channel && !channel.error) {
-      if (channel.recipientSet) notes.push(`发给 ${channel.recipientMasked}`);
+      if (channel.recipientSet) {
+        // 认得出名字就写名字(open_id 进悬停);认不出如实写遮蔽后的 open_id,不猜。
+        const name = recipientName(channel, 12);
+        notes.push(`发给 ${name || channel.recipientMasked}`);
+        noteTitle = name ? `${channel.recipientName} · open_id ${channel.recipientMasked}`
+          : `open_id ${channel.recipientMasked} · 暂未认出名字(只从本机 lark-cli 已登录的用户里认)`;
+      }
       if (channel.health && channel.health.backlog) notes.push(`待发 ${channel.health.backlog}`);
       if (channel.health && channel.health.dead) notes.push(`未送达 ${channel.health.dead}`);
     }
-    return { rows, extraHint, robot, app, note: notes.join(' · '), loading: items == null };
+    return { rows, extraHint, robot, app, dialogWhy: dialogWhy(why), note: notes.join(' · '), noteTitle, loading: items == null };
+  }
+
+  /** 收件人显示名:后端只回属于当前 open_id 的名字;没有就是空串(调用方如实写 open_id,不猜)。 */
+  const recipientName = (channel, max) =>
+    typeof channel.recipientName === 'string' && channel.recipientName.trim() ? clip(channel.recipientName.trim(), max) : '';
+
+  /**
+   * 飞书设置对话框里「机器人凭据」与「收件人」两块各显示什么。editing = { cred, rcpt }:用户点了「更换…」。
+   * saved = 已保存,先给摘要(App Secret 永远读不回,只说已加密保存),点「更换…」才出输入框;
+   * broken = 副本在却读不出,摘要标红并直接给输入框;empty = 还没保存,直接给输入框;loading = 还没读到,只说读取中。
+   */
+  function feishuDialogModel(channel, editing) {
+    const credEditing = !!(editing && editing.cred), rcptEditing = !!(editing && editing.rcpt);
+    let cred, rcpt;
+    if (!channel) {
+      cred = { mode: 'loading', app: '读取中…', secret: '', cls: '', hint: '' };
+      rcpt = { mode: 'loading', text: '读取中…', title: '', hint: '' };
+    } else if (channel.error) {
+      const why = '读不出当前设置:' + channel.error;
+      cred = { mode: 'empty', app: '', secret: '', cls: '', hint: why };
+      rcpt = { mode: 'empty', text: '', title: '', hint: why };
+    } else {
+      if (channel.credentialUnreadable) {
+        cred = { mode: 'broken', app: '读不出', secret: '副本读不出(损坏、正被占用或换过机器),请重新填写保存', cls: 'bad', hint: '' };
+      } else if (channel.credentialSource === 'env' && channel.appIdMasked) {
+        cred = { mode: 'saved', app: channel.appIdMasked, secret: '已加密保存在本机(机器范围),界面读不回', cls: '', hint: '' };
+      } else {
+        // keychain 只表示没有副本:lark-cli 不在、钥匙串里没配过机器人时都不能说「正在用它」。
+        cred = {
+          mode: 'empty', app: '', secret: '', cls: '',
+          hint: !channel.larkCliFound ? '还没有保存,也没检测到 lark-cli:先运行 npm i -g @larksuite/cli,再在这里保存凭据'
+            : channel.credentialSource === 'keychain' ? '还没有保存:投递只能试 lark-cli 自己钥匙串里的机器人,后台服务可能读不到,建议在这里保存一份' : '',
+        };
+      }
+      const name = recipientName(channel, 24);
+      rcpt = channel.recipientSet
+        ? {
+          mode: 'saved',
+          text: name ? `${name} · ${channel.recipientMasked}` : `${channel.recipientMasked} · 名字未识别`,
+          title: name ? '' : '暂未认出这个 open_id 的名字(只从本机 lark-cli 已登录的用户里认);不影响投递',
+          hint: '',
+        }
+        : { mode: 'empty', text: '', title: '', hint: '' };
+    }
+    const credSaved = cred.mode === 'saved', rcptSaved = rcpt.mode === 'saved';
+    cred.show = {
+      summary: cred.mode !== 'empty',
+      edit: credSaved && !credEditing,
+      form: cred.mode === 'empty' || cred.mode === 'broken' || (credSaved && credEditing),
+      cancel: credSaved && credEditing,
+      clear: !!channel && !channel.error && channel.credentialSource === 'env',
+      legacyImport: !!channel && !channel.error && !!channel.legacyCredentialAvailable,
+    };
+    rcpt.show = {
+      summary: rcpt.mode !== 'empty',
+      edit: rcptSaved && !rcptEditing,
+      form: rcpt.mode === 'empty' || (rcptSaved && rcptEditing),
+      cancel: rcptSaved && rcptEditing,
+    };
+    return { cred, rcpt };
+  }
+
+  /** 对话框状态行的原因:主界面那些句子说「在设置里」,人已经在设置里了。 */
+  const dialogWhy = why => String(why || '').replaceAll('在「设置…」里', '在下面').replaceAll('点「发送测试」', '关闭后点「发送测试」');
+
+  // 诊断通道的检查项:AI Resume 自己的核验决定能不能投递;其余是 lark-cli(飞书官方命令行工具)自检,仅供参考。
+  // 原名放进悬停,认不出的名字照原名显示。
+  const CHECK_LABEL = {
+    tenant_token: '换取令牌', bot_api: '机器人接口', credential_copy: '凭据副本', doctor: 'lark-cli 自检',
+    cli_version: 'lark-cli 版本', cli_update: 'lark-cli 新版本', config_file: 'lark-cli 配置文件', app_resolved: 'lark-cli 应用',
+    bot_identity: 'lark-cli 机器人身份', user_identity: 'lark-cli 用户身份', identity_ready: 'lark-cli 身份就绪',
+    endpoint_open: '开放平台连通', endpoint_mcp: 'MCP 端点连通',
+  };
+  const OWN_CHECKS = ['tenant_token', 'bot_api', 'credential_copy'];
+  function checkModel(report) {
+    const checks = report && Array.isArray(report.checks) ? report.checks : [];
+    const row = c => {
+      let text = String(c.message || c.status || '');
+      // 有新版时 lark-cli 只说「1.0.81 → 1.0.98 available」:换成一句照着做就能升级的中文。
+      const up = c.name === 'cli_update' && /(\d+(?:\.\d+)+)\s*→\s*(\d+(?:\.\d+)+)/.exec(text);
+      if (up) text = `有新版 ${up[2]}(当前 ${up[1]}),在终端运行 npm i -g @larksuite/cli@${up[2]} 升级`;
+      return {
+        label: CHECK_LABEL[c.name] || String(c.name || ''), name: String(c.name || ''), text,
+        led: c.status === 'pass' ? 'ok' : c.status === 'fail' ? 'bad' : c.status === 'skip' ? '' : 'wait',
+      };
+    };
+    const source = report && report.credentialSource === 'env' ? 'AI Resume 机器范围副本'
+      : report && report.credentialSource === 'keychain' ? 'lark-cli 钥匙串' : '无';
+    const cliNote = 'lark-cli 是飞书官方命令行工具,不是 Claude';
+    return {
+      problem: (report && report.problem) || '',
+      own: checks.filter(c => OWN_CHECKS.includes(c.name)).map(row),
+      cli: checks.filter(c => !OWN_CHECKS.includes(c.name)).map(row),
+      // 有副本时就绪只看 AI Resume 的两步核验,lark-cli 自检才只是参考;没有副本时投递走它的钥匙串,就绪就由它决定。
+      ownTitle: 'AI Resume 核验(决定机器人是否就绪)',
+      cliTitle: report && report.credentialSource === 'env' ? `lark-cli 自检(仅供参考;${cliNote})` : `lark-cli 自检(决定机器人是否就绪;${cliNote})`,
+      ready: !!(report && report.botReady),
+      summary: `${report && report.botReady ? '机器人身份就绪' : '机器人身份未就绪'} · 凭据来源 ${source}`,
+    };
   }
 
   /** 页脚右侧:后台服务(AiResume.Worker)在不在。续跑和完成通知都由它执行;核验不出就说未核实。 */
@@ -884,7 +1012,7 @@ const AR = (() => {
     return { cls: '', text: '后台服务未核实', title: '有 AiResume.Worker 进程但后台服务没有应答(管道无回应),或暂时无法枚举进程' };
   }
 
-  /** 可续跑供应商下拉的选项:Codex 跟随「显示 Codex」偏好;已布防时固定为布防目标。 */
+  /** 可续跑供应商下拉的选项:Codex 跟随「显示 Codex」偏好;已开启续跑时固定为续跑目标。 */
   function providerOptions(catalog, prefs, arm) {
     const all = (catalog || []).filter(p => p.resumable);
     if (arm && arm.armed && arm.resumeTarget) return all.filter(p => p.id === arm.resumeTarget.providerId);
@@ -936,9 +1064,9 @@ const AR = (() => {
   }
 
   /**
-   * 队列一行用哪个会话的名字:这一行说的是哪个会话就用哪个。已布防时是布防绑定的会话(arm.get 按会话 ID 读的名字,
-   * 读不到就写「临时会话」,不拿目录里别的会话的名字顶替——布防后又 fork 了,最新的那个不是要续跑的);
-   * 未布防时是目录里最近的会话(projects.list,与「最近会话」时间同一份,勾选后预览绑定的也是它)。
+   * 队列一行用哪个会话的名字:这一行说的是哪个会话就用哪个。已开启续跑时是开启续跑时绑定的会话(arm.get 按会话 ID 读的名字,
+   * 读不到就写「临时会话」,不拿目录里别的会话的名字顶替——开启续跑后又 fork 了,最新的那个不是要续跑的);
+   * 未开启续跑时是目录里最近的会话(projects.list,与「最近会话」时间同一份,勾选后预览绑定的也是它)。
    */
   function rowLabel(item, ctx, max) {
     const ap = ctx && ctx.armed ? ctx.armProject : null;
@@ -946,7 +1074,7 @@ const AR = (() => {
   }
 
   /**
-   * 队列一行:已布防时是固定模型 + 本轮等待原因(短句 + 悬停说明);未布防时勾选的行出现模型下拉 + 会话事实,
+   * 队列一行:已开启续跑时是固定模型 + 本轮等待原因(短句 + 悬停说明);未开启续跑时勾选的行出现模型下拉 + 会话事实,
    * 没勾选的行只显示最近会话时间。状态短句要放得进窄列:时间只补「HH:mm」,解释放进 title。
    */
   function rowModel(item, ctx) {
@@ -959,9 +1087,9 @@ const AR = (() => {
     const lastUsed = { text: item.lastUsed ? `最近会话 ${used}` : '手动添加', cls: '', title: item.lastUsed ? `最近一次会话活动 ${item.lastUsed}` : '' };
     if (ctx.armed) {
       const ap = ctx.armProject;
-      // 在布防队列里、却没有逐项目数据(状态库读不出、arm.get 失败):不知道它在等什么，不能说「不在本轮布防」。
+      // 在续跑队列里、却没有逐项目数据(状态库读不出、arm.get 失败):不知道它在等什么，不能说「未加入本轮续跑」。
       if (!ap && ctx.inCycle) return { mode: 'none', status: { text: '状态未核实', cls: 'wait', title: '暂时读不出这个项目在本轮的状态' }, armable: false };
-      if (!ap) return { mode: 'none', status: { text: '不在本轮布防', cls: '' }, armable: false };
+      if (!ap) return { mode: 'none', status: { text: '未加入本轮续跑', cls: '' }, armable: false };
       const reset = num(ap.resetAtUnix);
       const waitingReset = reset && ap.category === 'waiting' && reset > now;
       const text = (ap.reasonText || '') + (waitingReset ? ` · ${fmtWhen(reset, now)}` : '');
@@ -1008,7 +1136,7 @@ const AR = (() => {
       status = pv.session === 'in-use'
         ? { text: '被打断 · 会话开着', cls: 'wait', title }
         : { text: `被限额打断${at ? ' · ' + fmtWhen(at, now) : ''}`, cls: 'wait', title };
-    } else if (pv.evidence === 'unverified') status = { text: '会话记录未核实', cls: 'wait', title: '读不出会话记录的结尾;布防后会继续核实' };
+    } else if (pv.evidence === 'unverified') status = { text: '会话记录未核实', cls: 'wait', title: '读不出会话记录的结尾;开启续跑后会继续核实' };
     else if (pv.session === 'in-use') status = { text: '会话开在客户端', cls: '', title: '没有被打断;开着的会话由客户端自己继续' };
     else status = item.lastUsed ? lastUsed : { text: '会话未被打断', cls: '' };
     return {
@@ -1017,14 +1145,14 @@ const AR = (() => {
       value: chosenGone ? '__gone' : chosen,
       inherit: !chosen && sessionKnown && !chosenGone,
       needsChoice,
-      // 手选的模型下线了:必须重新选,不能悄悄换成会话模型去布防。
+      // 手选的模型下线了:必须重新选,不能悄悄换成会话模型去开启续跑。
       effectiveModel: chosenGone ? '' : chosen || (sessionKnown ? sessionModel : ''),
       status,
       armable: !chosenGone && !!pv && !pv.problem && ctx.catalogVerified && (!!chosen || sessionKnown),
     };
   }
 
-  /** 布防请求:逐项目模型。跟随会话传空串，由后端按同一会话事实解析;手选传模型 ID。 */
+  /** 开启续跑请求:逐项目模型。跟随会话传空串，由后端按同一会话事实解析;手选传模型 ID。 */
   function armRequest(rows, providerId, continuous) {
     const projectModels = {};
     rows.forEach(r => { projectModels[r.path] = r.chosen || ''; });
@@ -1040,7 +1168,7 @@ const AR = (() => {
 
   /** 已选项目按模型汇总:「已选 3 个 · Fable 5.1 ×2 · Opus 5.5 ×1」。 */
   function pickSummary(rows, models) {
-    if (!rows.length) return '勾选项目并确认模型后布防';
+    if (!rows.length) return '勾选项目并确认模型后开启续跑';
     const counts = new Map();
     rows.forEach(r => {
       const label = r.effectiveModel ? modelShort(r.effectiveModel, (models.find(m => m.id === r.effectiveModel) || {}).name) : '待选模型';
@@ -1050,27 +1178,27 @@ const AR = (() => {
   }
 
   /**
-   * 状态灯:它在不在干活。后台服务与进程门禁压过一切阶段文案;登录过期且已布防时标红。
-   * 点名项目时用认得出的名字:布防项自带临时工作区标记与布防绑定那个会话的名字(arm.get),会话名截到 20 字。
+   * 状态灯:它在不在干活。后台服务与进程门禁压过一切阶段文案;登录过期且已开启续跑时标红。
+   * 点名项目时用认得出的名字:续跑项自带临时工作区标记与开启续跑时绑定那个会话的名字(arm.get),会话名截到 20 字。
    */
   function beaconModel(arm, login, now) {
     const label = p => projectLabel(p, 20).text;
-    if (!arm) return { cls: '', head: '正在读取状态', sub: '等待布防状态核验' };
+    if (!arm) return { cls: '', head: '正在读取状态', sub: '等待续跑状态核验' };
     const on = !!arm.armed;
     const n = on ? (arm.selected || []).length : 0;
-    if (on && arm.engine === 'NotRunning') return { cls: 'bad', head: '没有在监视', sub: `已布防 ${n} 个 · 后台服务未运行` };
+    if (on && arm.engine === 'NotRunning') return { cls: 'bad', head: '没有在监视', sub: `已开启续跑 ${n} 个 · 后台服务未运行` };
     if (on && arm.engine === 'WorkerUnverified') return { cls: 'wait', head: '监视状态未核实', sub: arm.engineText || '后台服务没有应答,无法确认它在监视' };
     if (on && arm.engine === 'Stalled') {
       const mins = num(arm.probeAgeSeconds) != null ? Math.floor(arm.probeAgeSeconds / 60) : null;
       return { cls: 'wait', head: '续跑监视卡住', sub: mins != null ? `已 ${mins} 分钟未核验额度` : '久未核验额度' };
     }
     if (arm.engine === 'CancelPending') return { cls: 'bad', head: '续跑终止待确认', sub: '已请求终止,对应进程仍在运行;确认进程退出前不会启动新的续跑' };
-    if (arm.engine === 'RunActive') return { cls: 'wait', head: '续跑仍在进行', sub: on ? '已有项目进程仍在运行,新一轮会等它结束' : '已解除布防,但已启动的项目进程仍在运行' };
-    if (arm.engine === 'StateUnverified') return { cls: 'bad', head: '布防状态未核实', sub: arm.engineText || '状态数据库或后台服务暂时无法核实' };
+    if (arm.engine === 'RunActive') return { cls: 'wait', head: '续跑仍在进行', sub: on ? '已有项目进程仍在运行,新一轮会等它结束' : '已停止续跑,但已启动的项目进程仍在运行' };
+    if (arm.engine === 'StateUnverified') return { cls: 'bad', head: '续跑状态未核实', sub: arm.engineText || '状态数据库或后台服务暂时无法核实' };
     if (arm.engine === 'RunMissing') return { cls: 'bad', head: '续跑已中断', sub: '项目仍标记进行中,但对应进程已不存在' };
-    if (arm.engine === 'RunUnverified') return { cls: 'wait', head: '续跑状态未确认', sub: '暂时无法核验对应进程' };
-    if (!on) return { cls: '', head: '未布防', sub: '勾选项目并确认模型后布防' };
-    if (!arm.resumeTarget) return { cls: 'bad', head: '需要重新布防', sub: '旧布防没有固定续跑目标' };
+    if (arm.engine === 'RunUnverified') return { cls: 'wait', head: '续跑进程未核实', sub: '暂时无法核验对应进程' };
+    if (!on) return { cls: '', head: '未开启续跑', sub: '勾选项目并确认模型后开启续跑' };
+    if (!arm.resumeTarget) return { cls: 'bad', head: '需要重新开启续跑', sub: '旧设置没有固定续跑目标' };
     // Claude 登录只影响 Claude 订阅周期:Codex 周期的额度来自 ChatGPT 账号,Claude Code 走 API 凭据(ANTHROPIC_*)的周期
     // 注入的是 API Key,都不能被订阅登录的状态盖住。
     const claudeCycle = arm.resumeTarget.providerId === 'claude-subscription';
@@ -1081,16 +1209,16 @@ const AR = (() => {
     // 待续项目上的失败类原因(找不到程序或目录 = 未启动,下一轮自动重试)走下面的等待分支。
     const failed = projects.filter(p => p.category === 'failure' && p.status && p.status !== 'limited');
     if (failed.length || arm.phase === 'blocked') {
-      return { cls: 'bad', head: failed.length ? `${failed.length} 个续跑未确认完成` : '本轮已停止', sub: '不会再自动续跑,检查后解除并重新布防' };
+      return { cls: 'bad', head: failed.length ? `${failed.length} 个续跑未确认完成` : '本轮不再续跑', sub: '检查后点「停止续跑」,再重新开启' };
     }
-    // 不会自己好的原因:账号变了、旧布防没有目标、模型认不出模型族(额度永远无法核实)。
+    // 不会自己好的原因:账号变了、旧周期没有目标、模型认不出模型族(额度永远无法核实)。
     const rearm = projects.filter(p => /^quota:(provider-changed|target-unbound)$/.test(String(p.reason || '')) ||
       (p.reason === 'quota:unknown' && p.detail === 'model-invalid'));
     if (rearm.length) {
-      return { cls: 'bad', head: '需要重新布防', sub: `${label(rearm[0])} ${rearm[0].reasonText || ''}`.trim() };
+      return { cls: 'bad', head: '需要重新开启续跑', sub: `${label(rearm[0])} ${rearm[0].reasonText || ''}`.trim() };
     }
-    // 后台服务还没接手这一轮布防(刚布防、Worker 刚重启):还没有任何逐项目证据,不能说「监视中」。
-    if (!arm.phase) return { cls: 'wait', head: '待初始化', sub: `已布防 ${n} 个 · 后台服务还没接手这一轮` };
+    // 后台服务还没接手这一轮开启续跑(刚开启续跑、Worker 刚重启):还没有任何逐项目证据,不能说「监视中」。
+    if (!arm.phase) return { cls: 'wait', head: '待初始化', sub: `已开启续跑 ${n} 个 · 后台服务还没接手这一轮` };
     const running = projects.find(p => p.status === 'running');
     if (arm.phase === 'resuming' || running) {
       return { cls: 'on', head: '正在续跑', sub: running ? `${label(running)} · ${modelShort(running.modelId, running.modelName)}` : `共 ${n} 个项目` };
@@ -1116,7 +1244,7 @@ const AR = (() => {
     if (claudeCycle && login && login.warnBeacon) return { cls: 'wait', head: '监视中 · 登录即将到期', sub: login.value ? `Claude 登录 ${login.value.replace('至 ', '')} 到期` : login.note };
     const done = projects.filter(p => p.category === 'success').length;
     if (done && done === projects.length && !arm.continuous) return { cls: 'on', head: '本轮已完成', sub: `${done} 个项目` };
-    return { cls: 'on', head: '监视中', sub: `已布防 ${n} 个 · ${arm.continuous ? '连续模式' : '一次性'}${done ? ` · 已完成 ${done}` : ' · 尚未被限额打断'}` };
+    return { cls: 'on', head: '监视中', sub: `已开启续跑 ${n} 个 · ${arm.continuous ? '连续模式' : '一次性'}${done ? ` · 已完成 ${done}` : ' · 尚未被限额打断'}` };
   }
 
   // ---------- 子代理预检(ADR-0008)----------
@@ -1243,16 +1371,18 @@ const AR = (() => {
       : total === 0 ? '最近 7 天没有子代理派发记录' + partialLog
       : r.mode === 'enforce' ? `最近 7 天判断了 ${total} 次子代理派发,拦下其中 ${blocked} 次${partialLog}`
       : `最近 7 天判断了 ${total} 次子代理派发,其中 ${blocked} 次会被拦${partialLog}`;
-    const count = !judging || off || r.status !== 'effective' ? ''
-      : total === 0 ? '暂无派发记录'
-      : r.mode === 'enforce' ? `${total} 次里拦下 ${blocked} 次`
-      : `${total} 次里 ${blocked} 次会拦`;
+    // 卡片说明行用的短句:日志被截断时只汇总了最近一部分,不能再说「7 天」。
+    const span = r.truncated ? '近期' : '近 7 天';
+    const tallyShort = !judging ? ''
+      : total === 0 ? `${span}没有判断记录`
+      : r.mode === 'enforce' ? `${span}判断 ${total} 次,拦下 ${blocked} 次`
+      : `${span}判断 ${total} 次,${blocked} 次会拦`;
     // 要你动手的事:跑旧版的会话重开才换;过了一个心跳周期仍没跟上设置的会话也重开试试。设置刚更新的不算(会自己跟上)。
     const behind = r.behind || {};
     const acts = [];
     if (behind.modMismatch > 0) acts.push(`${behind.modMismatch} 个会话${behind.modAllOlder ? '还在用旧版' : '版本不同'},重开后生效`);
     if (behind.stuck > 0) acts.push(`${behind.stuck} 个会话没跟上新设置,重开试试`);
-    // 说明行只说一件事,正常生效时不出现:未生效 / 未核实说原因与修法,有事要做说怎么做,在等的说等什么。
+    // 说明行只说一件事:未生效 / 未核实说原因与修法,有事要做说怎么做,在等的说等什么;正常生效时说最近的判断次数(灰色)。
     // 认不出的问题码不把原因原文(可能带 mod、路径、版本)搬上卡片,退回通用短句;原文在悬停与详情里。
     let note = '', noteCls = '';
     if (r.status === 'broken') { note = BUDGET_ISSUE[r.issue] || '没能生效,原因见「详情与模式…」'; noteCls = 'bad'; }
@@ -1263,6 +1393,7 @@ const AR = (() => {
     else if (r.status === 'partial' || r.status === 'stale') { note = '有会话没跟上,见「详情与模式…」'; noteCls = 'warn'; }
     else if (r.status === 'waiting') note = '新开的 Claude Code 会话才会加载';
     else if (r.status === 'switching') note = '设置刚更新,约 1 分钟内跟上';
+    else if (r.status === 'effective') note = tallyShort;
     const modeButtons = ['off', 'observe', 'shadow', 'enforce'].map(m => ({
       mode: m, label: BUDGET_MODE[m], title: BUDGET_MODE_HINT[m], active: r.mode === m, needsConfirm: m === 'enforce',
     }));
@@ -1275,9 +1406,9 @@ const AR = (() => {
       : `子代理预检已切换为「${modeLabel}」:开着的会话约 1 分钟内跟上`;
     return {
       loading: false,
-      // 右栏一行:「模式 · 状态」+ 次数;详情对话框地方够,左边模式、右边状态(带颜色)。
+      // 右栏一行与详情对话框同一个排法:左边模式、右边状态(带颜色),和「完成通知」各行「对象 · 状态」一致。
       side: {
-        led: statusLed, head: off ? '已关闭' : `${modeLabel} · ${statusText}`, value: count, note, noteCls,
+        led: statusLed, head: off ? '已关闭' : modeLabel, value: statusText, valueCls: statusLed, note, noteCls,
         title: [BUDGET_MODE_HINT[r.mode] || '', tally, ...reasons,
           r.freshSessions ? `活跃会话 ${r.freshSessions} 个` : '', errorsText].filter(Boolean).join('\n'),
       },
@@ -1287,7 +1418,7 @@ const AR = (() => {
     };
   }
 
-  return { fmtWhen, fmtLeft, modelShort, windowTile, quotaTiles, loginModel, notifyModel, workerModel, providerOptions, projectLabel, rowLabel, rowModel, armRequest, pickSummary, beaconModel, DELIVERY_REASON, DELIVERY_DETAIL, budgetModel };
+  return { fmtWhen, fmtLeft, modelShort, windowTile, quotaTiles, loginModel, notifyModel, feishuDialogModel, checkModel, workerModel, providerOptions, projectLabel, rowLabel, rowModel, armRequest, pickSummary, beaconModel, DELIVERY_REASON, DELIVERY_DETAIL, budgetModel };
 })();
 </script>
 
@@ -1339,7 +1470,7 @@ const AR = (() => {
     prefs.showExtraNotify = !!saved.showExtraNotify;
   } catch { }
   const savePrefs = () => { try { localStorage.setItem('airesume.prefs', JSON.stringify(prefs)); } catch { } };
-  // 连续模式是布防配置(config.json 的 continuous),不是界面偏好:没动过菜单时跟随当前配置,下次布防原样带回去。
+  // 连续模式是续跑设置(config.json 的 continuous),不是界面偏好:没动过菜单时跟随当前配置,下次开启续跑原样带回去。
   let continuousChoice = null;
   const continuousNext = () => continuousChoice ?? !!(arm && arm.continuous);
 
@@ -1395,7 +1526,7 @@ const AR = (() => {
     try {
       catalog = (await call('providers.catalog', {}, 90000)).items || [];
       catalogError = null;
-      // 手选的模型若已不在新目录里,行上会标「所选模型已下线 · 请重选」并禁止布防(不静默改用会话模型)。
+      // 手选的模型若已不在新目录里,行上会标「所选模型已下线 · 请重选」并禁止开启续跑(不静默改用会话模型)。
     } catch (e) {
       // 刷新失败不得保留旧绿:旧条目一律降级为未核实;从没读成功过时也不能说「未接入/未登录」。
       catalogError = e.message;
@@ -1464,7 +1595,7 @@ const AR = (() => {
     $('nextRefresh').textContent = s > 0 ? `${Math.ceil(s / 60)} 分后自动刷新` : '';
   }
 
-  // ───────── 供应商(未布防且有两个以上可续跑供应商时出现在队列标题栏) ─────────
+  // ───────── 供应商(未开启续跑且有两个以上可续跑供应商时出现在队列标题栏) ─────────
   function syncProviderSelect() {
     const options = AR.providerOptions(catalog, prefs, arm);
     const sel = $('providerSel');
@@ -1533,7 +1664,7 @@ const AR = (() => {
         model = '<span class="fixed"></span>';
       } else {
         model = `<select class="model${m.inherit ? ' inherit' : ''}${on && m.needsChoice ? ' need' : ''}" data-key="${esc(key)}"
-          aria-label="${esc(label.aria)} 的续跑模型" title="${m.inherit ? '沿用该会话最近一次实际使用的模型' : '布防后本轮固定'}"${armBusy || queueBusy ? ' disabled' : ''}>
+          aria-label="${esc(label.aria)} 的续跑模型" title="${m.inherit ? '沿用该会话最近一次实际使用的模型' : '开启续跑后本轮固定'}"${armBusy || queueBusy ? ' disabled' : ''}>
           ${m.options.map(o => `<option value="${esc(o.value)}"${o.value === m.value ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
         </select>`;
       }
@@ -1564,7 +1695,7 @@ const AR = (() => {
     });
   }
 
-  // 未布防时为勾选的项目读本地会话事实(绑定的会话、最近模型、是否被打断、是否开着);不发网络请求。
+  // 未开启续跑时为勾选的项目读本地会话事实(绑定的会话、最近模型、是否被打断、是否开着);不发网络请求。
   let previewTimer = null;
   function schedulePreview() {
     if (previewTimer) clearTimeout(previewTimer);
@@ -1663,14 +1794,15 @@ const AR = (() => {
     }
   }
 
-  // ───────── 布防 ─────────
+  // ───────── 开启续跑 ─────────
   function syncArm() {
     const on = !!(arm && arm.armed);
     const unknown = !!(arm && arm.engine === 'StateUnverified');
     const rows = pickedRows();
     const ready = rows.length > 0 && rows.every(r => r.armable);
     const btn = $('armBtn');
-    $('armLabel').textContent = on ? '解除布防' : '布防';
+    $('armLabel').textContent = on ? '停止续跑' : '开启续跑';
+    btn.title = on ? '只停后台的自动续跑,不影响你在客户端里的会话' : '会话被用量上限打断后,额度一恢复就按队列用原会话续跑';
     btn.classList.toggle('primary', !on);
     btn.classList.toggle('busy', armBusy);
     btn.disabled = armBusy || queueBusy || (!on && (unknown || !ready || !arm));
@@ -1685,16 +1817,16 @@ const AR = (() => {
         ? AR.fmtWhen(Math.floor(Date.parse(target.boundAtUtc) / 1000), nowUnix()) + ' 起 · ' : '';
       // 默认的 Claude 订阅不必再说一遍;续跑落在别的供应商上时才点名。
       const via = target && target.providerId !== 'claude-subscription' && target.providerName ? ` · ${target.providerName}` : '';
-      $('armSum').textContent = `已布防 ${(arm.selected || []).length} 个 · ${since}${arm.continuous ? '连续模式' : '一次性'}${via}`;
-      $('armSum').title = '解除只停止后台自动续跑,不影响你自己在客户端里的会话';
+      $('armSum').textContent = `已开启 ${(arm.selected || []).length} 个 · ${since}${arm.continuous ? '连续模式' : '一次性'}${via}`;
+      $('armSum').title = '停止续跑只停后台的自动续跑,不影响你自己在客户端里的会话';
     } else if (unknown) {
-      // 从没读成功过布防状态:不知道有没有布防，不能按「未布防」请人勾选布防。
-      $('armSum').textContent = '布防状态未核实 · 暂不能布防';
+      // 从没读成功过续跑状态:不知道有没有开启续跑，不能按「未开启续跑」请人勾选开启续跑。
+      $('armSum').textContent = '续跑状态未核实 · 暂不能开启';
       $('armSum').title = arm.engineText || '';
     } else {
       const missing = rows.filter(r => !r.armable).length;
       $('armSum').textContent = AR.pickSummary(rows, currentModels()) + (missing ? ` · ${missing} 个待确认` : '');
-      $('armSum').title = missing ? '标琥珀的行需要先选模型;读不到会话的项目不能布防' : '';
+      $('armSum').title = missing ? '标琥珀的行需要先选模型;读不到会话的项目不能开启续跑' : '';
     }
 
     const b = AR.beaconModel(arm, AR.loginModel(login, nowUnix()), nowUnix());
@@ -1717,7 +1849,7 @@ const AR = (() => {
       (arm.selected || []).forEach(p => picked.add(pathKey(p)));
     }
     if (wasArmed && !(arm && arm.armed)) {
-      // 布防结束(手动解除或一次性周期跑完自动解除):布防前缓存的会话事实已过时,重读。
+      // 开启续跑结束(手动解除或一次性周期跑完自动解除):开启续跑前缓存的会话事实已过时,重读。
       previews.clear(); previewGeneration++; schedulePreview();
     }
     // 30 秒轮询多半读回同一份状态:没变化时只刷新文字,不整块重建(否则展开的下拉被收起、焦点丢失、读屏重复播报)。
@@ -1736,7 +1868,7 @@ const AR = (() => {
       armed: !!previous.armed, continuous: !!previous.continuous, resumeModel: previous.resumeModel || '',
       resumeTarget: previous.resumeTarget || null, cycleId: previous.cycleId || '', phase: '', sawLimited: false,
       selected: previous.selected || [], projectStatus: [], projects: [],
-      engine: 'StateUnverified', engineText: '布防状态暂时无法核实',
+      engine: 'StateUnverified', engineText: '续跑状态暂时无法核实',
       // 读不到就不知道 Worker 在不在:显式写 null(未核实),不能留成「没读到」让机器人行凭历史成功点绿。
       workerRunning: null,
     });
@@ -1760,7 +1892,7 @@ const AR = (() => {
     const beforeCycle = (arm && arm.cycleId) || '';
     let request = { armed: false };
     try {
-      // 带上本窗口看到的周期:另一个窗口刚布防过时后端拒绝,而不是静默替换别人的周期。
+      // 带上本窗口看到的周期:另一个窗口刚开启续跑过时后端拒绝,而不是静默替换别人的周期。
       if (want) request = { ...AR.armRequest(pickedRows(), providerId, continuousNext()), expectCycleId: beforeCycle };
       const next = await call('arm.set', request, 120000);
       applyArmState(next);
@@ -1768,19 +1900,19 @@ const AR = (() => {
       armMutationVersion++;
       continuousChoice = null;
       const warnings = (next && next.warnings) || [];
-      say(want ? `已布防 ${(next.selected || []).length} 个${warnings.length ? ' · ' + warnings.join(';') : ''}` : '已解除布防');
+      say(want ? `已开启续跑 ${(next.selected || []).length} 个${warnings.length ? ' · ' + warnings.join(';') : ''}` : '已停止续跑');
       if (!want) { previews.clear(); previewGeneration++; schedulePreview(); }
     } catch (e) {
       if (!e.timeout) {
         // 宿主明确回了错误:直接说原因。不对账——读到另一个窗口刚建立的同队列周期会被误认成这边成功。
         // 顺手重读一次让界面跟上现状，但不据此说成功。
-        say(`${want ? '布防' : '解除'}没有成功:${e.message}`, true);
+        say(`${want ? '开启续跑' : '停止续跑'}没有成功:${e.message}`, true);
         try { await readAndApplyArm(); } catch { applyArmReadFailure(); }
         return;
       }
       // 超时(前端不再等待)不等于没生效:宿主仍可能完成绑定并写入。立即、1 秒、5 秒对账,只说观察到的事实。
-      // 布防的「生效」必须是本次请求建立的周期:周期号变了、队列正是这次提交的项目——
-      // 另一个窗口刚布防的周期不能算成这边成功。
+      // 开启续跑的「生效」必须是本次请求建立的周期:周期号变了、队列正是这次提交的项目——
+      // 另一个窗口刚开启续跑的周期不能算成这边成功。
       const sameQueue = () => {
         const mine = (request.paths || []).map(pathKey).sort().join('\n');
         return mine === ((arm && arm.selected) || []).map(pathKey).sort().join('\n');
@@ -1797,10 +1929,10 @@ const AR = (() => {
           if (readOk && reached()) { observed = true; break; }
         } catch { }
       }
-      if (observed) say(want ? '已布防' : '已解除布防');
+      if (observed) say(want ? '已开启续跑' : '已停止续跑');
       else if (!readOk) { applyArmReadFailure(); say(`操作结果未确认:${e.message}`, true); }
-      else if (e.timeout) say(`${want ? '布防' : '解除'}结果未确认:5 秒内未观察到生效,稍后刷新再看`, true);
-      else say(`${want ? '布防' : '解除'}没有成功:${e.message}`, true);
+      else if (e.timeout) say(`${want ? '开启续跑' : '停止续跑'}结果未确认:5 秒内未观察到生效,稍后刷新再看`, true);
+      else say(`${want ? '开启续跑' : '停止续跑'}没有成功:${e.message}`, true);
     } finally { armBusy = false; lastArmSig = null; syncArm(); renderRows(); }
   }
 
@@ -1851,10 +1983,33 @@ const AR = (() => {
     notifyList = next;
     renderNotify();
   }
-  async function loadChannel() {
-    try { channel = await call('notify.channel'); }
-    catch (e) { channel = { error: e.message }; }
+  // 已绑定却还认不出名字(升级前保存的收件人):每个窗口只补认一次。补认要拉起一次 lark-cli,轮询里不做。
+  let nameResolveTried = false;
+  // 通道状态只认最新一次:保存类操作前后各换一次序号,操作之前发出、之后才回来的读数作废,界面不倒回旧值。
+  let channelSeq = 0;
+  function applyChannel(next) {
+    channel = next;
     renderNotify();
+    if ($('dlgFeishu').open) renderFeishuDialog();
+  }
+  async function readChannel(type, args, timeoutMs) {
+    const seq = ++channelSeq;
+    let next;
+    try { next = await call(type, args, timeoutMs); }
+    catch (e) { if (type !== 'notify.channel') return; next = { error: e.message }; }
+    if (seq === channelSeq) applyChannel(next);
+  }
+  async function mutateChannel(type, args, timeoutMs) {
+    channelSeq++;
+    try { channel = await call(type, args, timeoutMs); }
+    finally { channelSeq++; }
+  }
+  async function loadChannel() {
+    await readChannel('notify.channel');
+    if (nameResolveTried || !channel || channel.error || !channel.recipientSet || channel.recipientName || !channel.larkCliFound) return;
+    nameResolveTried = true;
+    // 认不出名字不影响投递,主界面照旧写遮蔽后的 open_id。不等它:最长约 20 秒,不能拖住整轮刷新。
+    readChannel('notify.recipient.resolve', {}, 30000);
   }
   const workerFlag = () => (arm ? arm.workerRunning : undefined);
   function renderNotify() {
@@ -1881,6 +2036,7 @@ const AR = (() => {
     $('robotVal').className = 'v' + (m.robot.cls ? ' ' + m.robot.cls : '');
     $('robotRow').title = m.robot.title || '';
     $('robotNote').textContent = m.note;
+    $('robotNote').title = m.noteTitle || '';
     $('extraHint').textContent = m.extraHint;
     $('extraHint').hidden = !m.extraHint;
   }
@@ -1956,15 +2112,37 @@ const AR = (() => {
   }
 
   // ───────── 飞书通知设置 ─────────
+  // 两块各自的「正在更换」:打开对话框时复位,保存成功或取消后回到摘要。已保存的东西默认只给摘要,不给空输入框。
+  let fsCredEditing = false, fsRcptEditing = false;
   function renderFeishuDialog() {
     const m = AR.notifyModel(notifyList, channel, prefs, nowUnix(), workerFlag());
-    const facts = [m.robot.text, m.note, m.app].filter(Boolean).map(esc).join(' · ');
+    // 状态行只说能不能送达与原因;应用与收件人下面各有一行。
+    const facts = [m.robot.text, m.dialogWhy].filter(Boolean).map(esc).join(' · ');
     $('fsStatus').innerHTML = `<span class="led ${esc(m.robot.led)}"></span><span class="${esc(m.robot.cls)}">${facts}</span>`;
-    $('fsImport').hidden = !(channel && channel.legacyCredentialAvailable);
-    $('fsClear').hidden = !(channel && channel.credentialSource === 'env');
-    $('fsId').placeholder = channel && channel.appIdMasked ? `已保存 ${channel.appIdMasked}(重新填写会替换)` : 'cli_…';
+    const { cred, rcpt } = AR.feishuDialogModel(channel, { cred: fsCredEditing, rcpt: fsRcptEditing });
+    $('fsCredSaved').hidden = !cred.show.summary;
+    $('fsCredApp').textContent = cred.app;
+    $('fsCredSecret').textContent = cred.secret;
+    $('fsCredSecret').className = 'val' + (cred.cls ? ' ' + cred.cls : '');
+    $('fsCredEdit').hidden = !cred.show.edit;
+    $('fsCredForm').hidden = !cred.show.form;
+    $('fsCredCancel').hidden = !cred.show.cancel;
+    $('fsCredHint').textContent = cred.hint;
+    $('fsCredHint').hidden = !cred.hint;
+    $('fsId').placeholder = cred.mode === 'saved' ? '新的 App ID(cli_…)' : 'cli_…';
+    $('fsImport').hidden = !cred.show.legacyImport;
+    $('fsClear').hidden = !cred.show.clear;
+    $('fsRcptSaved').hidden = !rcpt.show.summary;
+    $('fsRcptText').textContent = rcpt.text;
+    $('fsRcptText').title = rcpt.title;
+    $('fsRcptEdit').hidden = !rcpt.show.edit;
+    $('fsRcptForm').hidden = !rcpt.show.form;
+    $('fsRcptCancel').hidden = !rcpt.show.cancel;
+    $('fsRcptHint').textContent = rcpt.hint;
+    $('fsRcptHint').hidden = !rcpt.hint;
   }
   function openFeishu() {
+    fsCredEditing = false; fsRcptEditing = false;
     $('fsOut').textContent = '';
     $('fsCandidates').hidden = true;
     renderFeishuDialog();
@@ -1976,25 +2154,38 @@ const AR = (() => {
     const t0 = Date.now();
     try { await work(); } finally { await sleepAtLeast(t0, 300); btn.classList.remove('busy'); btn.disabled = false; }
   }
+  $('fsCredEdit').addEventListener('click', () => { fsCredEditing = true; renderFeishuDialog(); $('fsId').focus(); });
+  $('fsCredCancel').addEventListener('click', () => {
+    fsCredEditing = false; $('fsId').value = ''; $('fsSecret').value = ''; $('fsOut').textContent = '';
+    renderFeishuDialog(); $('fsCredEdit').focus();
+  });
+  $('fsRcptEdit').addEventListener('click', () => { fsRcptEditing = true; renderFeishuDialog(); $('fsRecipient').focus(); });
+  $('fsRcptCancel').addEventListener('click', () => {
+    fsRcptEditing = false; $('fsRecipient').value = ''; $('fsCandidates').hidden = true; $('fsOut').textContent = '';
+    renderFeishuDialog(); $('fsRcptEdit').focus();
+  });
   $('fsSave').addEventListener('click', () => busyButton($('fsSave'), async () => {
     const appId = $('fsId').value.trim(), appSecret = $('fsSecret').value.trim();
     if (!appId || !appSecret) { $('fsOut').innerHTML = '<span class="bad">App ID 与 App Secret 都要填</span>'; return; }
     $('fsOut').textContent = '正在向飞书换取令牌并核验机器人…';
+    // 保存在途不让取消:否则摘要先退回旧值,回包又变新值。
+    $('fsCredCancel').disabled = true;
     try {
-      channel = await call('notify.credential.set', { appId, appSecret }, 90000);
+      await mutateChannel('notify.credential.set', { appId, appSecret }, 90000);
+      fsCredEditing = false; $('fsId').value = '';
       $('fsOut').innerHTML = '<span class="ok">已核验并加密保存(机器范围)</span>';
     } catch (e) { $('fsOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
-    finally { $('fsSecret').value = ''; renderNotify(); renderFeishuDialog(); }
+    finally { $('fsCredCancel').disabled = false; $('fsSecret').value = ''; renderNotify(); renderFeishuDialog(); }
   }));
   $('fsImport').addEventListener('click', () => busyButton($('fsImport'), async () => {
     $('fsOut').textContent = '正在核验旧版凭据…';
-    try { channel = await call('notify.credential.import', {}, 90000); $('fsOut').innerHTML = '<span class="ok">已导入并核验</span>'; }
+    try { await mutateChannel('notify.credential.import', {}, 90000); fsCredEditing = false; $('fsId').value = ''; $('fsSecret').value = ''; $('fsOut').innerHTML = '<span class="ok">已导入并核验</span>'; }
     catch (e) { $('fsOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
     finally { renderNotify(); renderFeishuDialog(); }
   }));
   $('fsClear').addEventListener('click', () => busyButton($('fsClear'), async () => {
     if (!window.confirm('清除 AI Resume 保存的机器人凭据?之后改用 lark-cli 自己的钥匙串(后台服务(计划任务)可能读不到)。')) return;
-    try { channel = await call('notify.credential.clear'); $('fsOut').textContent = '已清除'; }
+    try { await mutateChannel('notify.credential.clear'); fsCredEditing = false; $('fsId').value = ''; $('fsSecret').value = ''; $('fsOut').textContent = '已清除'; }
     catch (e) { $('fsOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
     finally { renderNotify(); renderFeishuDialog(); }
   }));
@@ -2018,23 +2209,29 @@ const AR = (() => {
     if (b) $('fsRecipient').value = b.dataset.open;
   });
   $('fsRecipientSave').addEventListener('click', () => busyButton($('fsRecipientSave'), async () => {
+    $('fsRcptCancel').disabled = true;
     try {
-      channel = await call('notify.recipient.set', { openId: $('fsRecipient').value });
+      // 保存时后端顺手从 lark-cli 认出名字(要拉起一次 lark-cli),给足时间。
+      await mutateChannel('notify.recipient.set', { openId: $('fsRecipient').value }, 30000);
+      fsRcptEditing = false;
       $('fsOut').innerHTML = '<span class="ok">收件人已保存</span>';
       $('fsRecipient').value = '';
+      $('fsCandidates').hidden = true;
     } catch (e) { $('fsOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
-    finally { renderNotify(); renderFeishuDialog(); }
+    finally { $('fsRcptCancel').disabled = false; renderNotify(); renderFeishuDialog(); }
   }));
   $('fsCheck').addEventListener('click', () => busyButton($('fsCheck'), async () => {
     $('fsOut').textContent = '正在诊断通道…';
     try {
-      const r = await call('notify.check', {}, 100000);
-      $('fsOut').innerHTML = (r.problem ? `<div class="bad">${esc(r.problem)}</div>` : '') +
-        (r.checks || []).map(c => `<div class="chk"><span class="led ${c.status === 'pass' ? 'ok' : c.status === 'fail' ? 'bad' : c.status === 'skip' ? '' : 'wait'}"></span><span>${esc(c.name)} · ${esc(c.message || c.status)}</span></div>`).join('') +
-        `<div class="${r.botReady ? 'ok' : 'bad'}">${r.botReady ? '机器人身份就绪' : '机器人身份未就绪'} · 凭据来源 ${esc(r.credentialSource === 'env' ? 'AI Resume 机器范围副本' : r.credentialSource === 'keychain' ? 'lark-cli 钥匙串' : '无')}</div>`;
+      const c = AR.checkModel(await call('notify.check', {}, 100000));
+      const rows = list => list.map(x => `<div class="chk" title="${esc(x.name)}"><span class="led ${esc(x.led)}"></span><span>${esc(x.label)} · ${esc(x.text)}</span></div>`).join('');
+      $('fsOut').innerHTML = (c.problem ? `<div class="bad">${esc(c.problem)}</div>` : '') +
+        (c.own.length ? `<div class="grp">${esc(c.ownTitle)}</div>${rows(c.own)}` : '') +
+        (c.cli.length ? `<div class="grp">${esc(c.cliTitle)}</div>${rows(c.cli)}` : '') +
+        `<div class="${c.ready ? 'ok' : 'bad'}">${esc(c.summary)}</div>`;
     } catch (e) { $('fsOut').innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
   }));
-  $('dlgFeishu').addEventListener('close', () => { $('fsId').value = ''; $('fsSecret').value = ''; });
+  $('dlgFeishu').addEventListener('close', () => { $('fsId').value = ''; $('fsSecret').value = ''; $('fsRecipient').value = ''; });
   $('fsClose').addEventListener('click', () => $('dlgFeishu').close());
   // Enter 在哪一区就执行哪一区的保存。
   $('dlgFeishu').addEventListener('keydown', (ev) => {
@@ -2092,8 +2289,8 @@ const AR = (() => {
       if (b.dataset.pref === 'continuous') {
         continuousChoice = !continuousNext();
         say(arm && arm.armed
-          ? `连续模式${continuousChoice ? '开启' : '关闭'}:下次布防时生效(本轮仍是${arm.continuous ? '连续模式' : '一次性'})`
-          : `连续模式${continuousChoice ? '开启' : '关闭'}:布防时生效`);
+          ? `连续模式${continuousChoice ? '开启' : '关闭'}:下次开启续跑时生效(本轮仍是${arm.continuous ? '连续模式' : '一次性'})`
+          : `连续模式${continuousChoice ? '开启' : '关闭'}:开启续跑时生效`);
         syncArm();
         return;
       }
@@ -2210,6 +2407,7 @@ const AR = (() => {
     $('bgLed').className = 'led' + (m.side.led ? ' ' + m.side.led : '');
     $('bgHead').textContent = m.side.head;
     $('bgVal').textContent = m.side.value;
+    $('bgVal').className = 'v' + (m.side.valueCls ? ' ' + m.side.valueCls : '');
     $('bgRow').title = m.side.title || '';
     $('bgNote').textContent = m.side.note || '';
     $('bgNote').className = 'note' + (m.side.noteCls ? ' ' + m.side.noteCls : '');
@@ -2296,8 +2494,8 @@ const AR = (() => {
     nextRefreshAt = Date.now() / 1000 + refreshMinutes * 60;
   }
 
-  // 额度按配置周期自动刷新(由 tick 按 nextRefreshAt 触发);布防状态 30 秒一拍(引擎可能在面板开着时被杀掉,
-  // 那正是它最该变红的时刻)。布防/队列操作进行中时跳过这一拍,免得和操作结果交错。
+  // 额度按配置周期自动刷新(由 tick 按 nextRefreshAt 触发);续跑状态 30 秒一拍(引擎可能在面板开着时被杀掉,
+  // 那正是它最该变红的时刻)。开启续跑/队列操作进行中时跳过这一拍,免得和操作结果交错。
   // 通知源状态在这一拍里约每 2 分钟重读一次(上一次读数还没回来、或开关操作进行中时不读)。
   setInterval(tick, 15000);
   setInterval(() => {

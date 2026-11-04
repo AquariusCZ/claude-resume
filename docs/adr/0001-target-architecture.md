@@ -22,7 +22,7 @@
 
 ## 目标
 
-1. .NET 10 C# Worker Service 独占:Windows 服务、项目发现、布防、额度、可靠进程/任务控制、产品状态。
+1. .NET 10 C# Worker Service 独占:Windows 服务、项目发现、开启续跑、额度、可靠进程/任务控制、产品状态。
 2. C# WPF 等价迁移现有 GUI。
 3. SQLite + WAL 为目标产品状态真身;DPAPI/Windows Credential Manager 保存长期密钥;Named Pipe 为本机 GUI/服务控制通道。
 4. cc-connect 为唯一生产飞书消息入口与 Agent 会话编排真身。
@@ -69,7 +69,7 @@
 
 | 职责 | 归属 |
 |---|---|
-| Windows 服务生命周期、项目发现、布防、额度、可靠进程/任务控制、产品状态(SQLite/WAL)、完成 outbox、健康探测线路 | C# Worker |
+| Windows 服务生命周期、项目发现、开启续跑、额度、可靠进程/任务控制、产品状态(SQLite/WAL)、完成 outbox、健康探测线路 | C# Worker |
 | 飞书长连接入站、Agent 会话编排、消息/卡片输出 | cc-connect(唯一生产消费者) |
 | 飞书 OpenAPI 能力(文档/日历/任务/消息等) | lark-cli + 用户级 `lark-*` Skills(能力层,不消费生产入站;AI Resume 会话回复仍归 cc-connect) |
 | 本机控制面(GUI ↔ 服务) | Named Pipe;GUI 不直连 cc-connect Management API |

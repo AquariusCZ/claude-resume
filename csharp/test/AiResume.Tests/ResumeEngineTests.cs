@@ -86,7 +86,7 @@ public sealed class ResumeEngineTests : IDisposable
         }
     }
 
-    /// <summary>构造已布防配置:Enabled=true、Armed=true、ArmCycleId 非空。</summary>
+    /// <summary>构造已开启续跑配置:Enabled=true、Armed=true、ArmCycleId 非空。</summary>
     private static ProductConfig ArmedConfig(string cycleId = "cycle-1", bool continuous = false)
     {
         var config = ProductConfig.CreateDefault();
@@ -146,7 +146,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 未布防_不探测()
+    public async Task 未开启续跑_不探测()
     {
         var config = ArmedConfig();
         config.Armed = false;
@@ -160,7 +160,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防但刚探测过_不探测()
+    public async Task 开启续跑但刚探测过_不探测()
     {
         var config = ArmedConfig();
         _configStore.Save(config);
@@ -194,7 +194,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 未观测到限流时探测ready_保持布防不续跑()
+    public async Task 未观测到限流时探测ready_保持开启续跑不续跑()
     {
         var config = ArmedConfig();
         _configStore.Save(config);
@@ -210,7 +210,7 @@ public sealed class ResumeEngineTests : IDisposable
         Assert.False(saved.SawLimited);
         Assert.Equal(CheckerState.PhaseWaiting, saved.Phase);
         Assert.Equal(0, _runner.CallCount);
-        // 布防保持。
+        // 开启续跑保持。
         var freshConfig = _configStore.Load();
         Assert.True(freshConfig.Armed);
         Assert.Equal(config.ArmCycleId, freshConfig.ArmCycleId);
@@ -414,7 +414,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 最终启动门禁前解除布防_不spawn也不把旧周期写成失败()
+    public async Task 最终启动门禁前停止续跑_不spawn也不把旧周期写成失败()
     {
         ProductConfig config = ArmedConfig();
         config.ResumeModel = "fable";
@@ -712,7 +712,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 解除时终止未确认_重新布防也必须等旧RunId消失()
+    public async Task 解除时终止未确认_重新开启续跑也必须等旧RunId消失()
     {
         var config = ArmedConfig();
         _configStore.Save(config);
@@ -760,7 +760,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 已解除布防后待终止进程消失_本拍仍清理待确认记录()
+    public async Task 已停止续跑后待终止进程消失_本拍仍清理待确认记录()
     {
         _configStore.Save(new ProductConfig
         {
@@ -823,7 +823,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 重启后ActiveRun遇到解除布防_按精确RunId终止并标记stopped()
+    public async Task 重启后ActiveRun遇到停止续跑_按精确RunId终止并标记stopped()
     {
         _configStore.Save(new ProductConfig { Enabled = true, Armed = false });
         var state = CheckerState.CreateDefault();
@@ -932,7 +932,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 已持久化ActiveRun确认消失_未布防也会清理并标记未确认完成()
+    public async Task 已持久化ActiveRun确认消失_未开启续跑也会清理并标记未确认完成()
     {
         _configStore.Save(new ProductConfig { Enabled = true, Armed = false });
         var state = CheckerState.CreateDefault();
@@ -1138,7 +1138,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 一轮全部成功且非连续_解除布防清空周期()
+    public async Task 一轮全部成功且非连续_停止续跑清空周期()
     {
         var config = ArmedConfig(continuous: false);
         _configStore.Save(config);
@@ -1180,7 +1180,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 一轮全部成功且连续_保持布防()
+    public async Task 一轮全部成功且连续_保持开启续跑()
     {
         var config = ArmedConfig(continuous: true);
         _configStore.Save(config);
@@ -1227,7 +1227,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 阻断周期解除后重新布防_新周期可再次续跑()
+    public async Task 阻断周期停止后重新开启续跑_新周期可再次续跑()
     {
         ProductConfig oldConfig = ArmedConfig();
         _configStore.Save(oldConfig);
@@ -1263,7 +1263,7 @@ public sealed class ResumeEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task 续跑途中解除布防_剩余项目不再执行()
+    public async Task 续跑途中停止续跑_剩余项目不再执行()
     {
         var config = ArmedConfig();
         _configStore.Save(config);
@@ -1276,7 +1276,7 @@ public sealed class ResumeEngineTests : IDisposable
         _probe.Results.Enqueue(new ClaudeProbeResult { Ready = true, Reason = "ok" });
         _runner.Results["success"] = new ResumeRunResult { Status = "success" };
 
-        // 第一个项目**执行期间**把配置改为解除布防。
+        // 第一个项目**执行期间**把配置改为停止续跑。
         // 注意 BeforeRun 在记账之前触发,所以第一次调用时 CallCount 仍为 0;
         // 若写成 == 1,解除会发生在第二个项目已进入 RunAsync 之后,引擎届时已无从拦截。
         _runner.BeforeRun = () =>
@@ -1447,7 +1447,7 @@ public sealed class ResumeEngineTests : IDisposable
         _configStore.Save(config);
         var state = CheckerState.CreateDefault();
         state.CycleId = config.ArmCycleId;
-        // 必须先观测到过限流,第二拍的 ready 才会触发续跑("布防先于限流"语义)。
+        // 必须先观测到过限流,第二拍的 ready 才会触发续跑("开启续跑先于限流"语义)。
         state.SawLimited = true;
         state.Phase = CheckerState.PhaseWaiting;
         _stateStore.Save(state);

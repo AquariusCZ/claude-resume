@@ -381,7 +381,12 @@ public static class BudgetGateEvidence
             live.Add(file.FullName);
             List<LogRow>? parsed = Parse(file);
             if (parsed is null)
+            {
+                // 读不出的日志跳过,统计就不全了:和超预算截断一样如实标记,界面不再说「近 7 天」。
+                truncated = true;
                 continue;
+            }
+
             foreach (LogRow row in parsed)
             {
                 if (now - row.At <= LogWindow && seen.Add(row.Hash))

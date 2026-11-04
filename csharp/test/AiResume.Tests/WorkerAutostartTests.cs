@@ -184,6 +184,41 @@ public sealed class WorkerAutostartTests
     }
 
     [Fact]
+    public void 拉起任务实例用同一个任务名_失败只返回false不抛出()
+    {
+        (string File, string Args)? invoked = null;
+
+        Assert.True(WorkerAutostart.RunScheduledTaskInstance((file, args) => { invoked = (file, args); return (0, string.Empty, string.Empty); }));
+        Assert.Equal("schtasks.exe", invoked!.Value.File);
+        Assert.Equal($"/Run /TN \"{WorkerAutostart.TaskName}\"", invoked.Value.Args);
+
+        Assert.False(WorkerAutostart.RunScheduledTaskInstance((_, _) => (1, string.Empty, "ERROR: task not found")));
+        Assert.False(WorkerAutostart.RunScheduledTaskInstance((_, _) => throw new System.ComponentModel.Win32Exception("schtasks missing")));
+    }
+
+    [Fact]
+    public void 经WMI创建进程_路径不经命令行引号解析_拿到PID或返回null()
+    {
+        (string File, string Args)? invoked = null;
+        const string exe = @"C:\Users\o'brien\AppData\Local\AI Resume\AiResume.Worker.exe";
+
+        int? pid = WorkerAutostart.CreateDetachedProcess(exe, @"C:\Users\o'brien\AppData\Local\AI Resume",
+            (file, args) => { invoked = (file, args); return (0, "12345\r\n", string.Empty); });
+
+        Assert.Equal(12345, pid);
+        Assert.Equal("powershell.exe", invoked!.Value.File);
+        string encoded = invoked.Value.Args[(invoked.Value.Args.LastIndexOf(' ') + 1)..];
+        string script = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+        // 单引号按 PowerShell 规则转义,路径带空格也只是字符串的一部分
+        Assert.Contains(@"CommandLine = '""C:\Users\o''brien\AppData\Local\AI Resume\AiResume.Worker.exe""'", script, StringComparison.Ordinal);
+        Assert.Contains(@"CurrentDirectory = 'C:\Users\o''brien\AppData\Local\AI Resume'", script, StringComparison.Ordinal);
+
+        Assert.Null(WorkerAutostart.CreateDetachedProcess(exe, ".", (_, _) => (1, string.Empty, "denied")));
+        Assert.Null(WorkerAutostart.CreateDetachedProcess(exe, ".", (_, _) => (0, "not-a-pid", string.Empty)));
+        Assert.Null(WorkerAutostart.CreateDetachedProcess(exe, ".", (_, _) => throw new System.ComponentModel.Win32Exception("powershell missing")));
+    }
+
+    [Fact]
     public void 遗留快捷方式删不掉时明确警告而不是静默宣称已避免双启动()
     {
         var errors = new List<string>();

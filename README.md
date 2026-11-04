@@ -18,7 +18,7 @@ when a task finishes, fails or needs your call, it messages you on Feishu.
 
 ![AI Resume control panel: quota tiles, resume queue, Claude login and Feishu notifications (demo data)](docs/assets/panel.png)
 
-<p align="center"><sub>Demo data: three armed (guarded) projects. One is waiting for the Fable weekly limit, one has its session still open and resumes once it's closed, one wasn't interrupted and is just being watched. The amber on the right is the panel being honest: the Claude login expires within 3 days. The interface and the notifications are in Simplified Chinese.</sub></p>
+<p align="center"><sub>Demo data: three projects with auto-resume on. One is waiting for the Fable weekly limit, one has its session still open and resumes once it's closed, one wasn't interrupted and is just being watched. The amber on the right is the panel being honest: the Claude login expires within 3 days. The interface and the notifications are in Simplified Chinese.</sub></p>
 
 ## Why
 
@@ -26,7 +26,7 @@ Claude Code's built-in auto-continue (`autoContinueAtUsageLimit`, on by default 
 
 That gap is what AI Resume fills. The two split the work and never step on each other:
 
-| Situation | Claude Code's built-in auto-continue | AI Resume (armed projects) |
+| Situation | Claude Code's built-in auto-continue | AI Resume (auto-resume on) |
 |---|---|---|
 | Session still open (terminal, Desktop, VS Code) | Waits in place and continues after the reset | Stays out of it; if the session still hasn't continued 10 minutes after the quota is back, you get one Feishu reminder |
 | Session already closed | Nothing (the process exited, and the wait with it) | Once the quota has really recovered, resumes the same session with `claude --resume` |
@@ -48,7 +48,7 @@ That gap is what AI Resume fills. The two split the work and never step on each 
 ### Feishu messages: finished, failed or waiting for you
 
 - Three kinds of events from Claude Code and OpenCode: finished, stopped by an error, and waiting for you (permission, confirmation, input).
-- When a usage limit hits, each session is reported once per limit window; sessions cut off together share one message, which says whether AI Resume will resume them, based on what's armed when it's sent.
+- When a usage limit hits, each session is reported once per limit window; sessions cut off together share one message, which says whether AI Resume will resume them, based on the auto-resume state when it's sent.
 - Sent by your own Feishu bot through the official lark-cli. A failed message only delays itself; a problem that affects every message (a rejected credential, no network, Feishu rate limiting) pauses Feishu delivery for a while, then it retries on its own.
 
 A message looks like this (synthetic example, in the Chinese you actually receive):
@@ -57,10 +57,10 @@ A message looks like this (synthetic example, in the Chinese you actually receiv
 ⏸️ atlas-docs 被用量上限打断
 Claude Code · Opus 5.5 · 02:14 · 「迁移文档站」
 5 小时额度已用完,预计 04:30 重置
-已布防:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续
+已开启续跑:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续
 ```
 
-It reads: *atlas-docs was cut off by the usage limit · source, model, time and session name · the 5-hour limit is used up and resets at 04:30 · armed: AI Resume will resume it once the quota is back; while the session is open it stays out of the way, and resumes after you close it.* Once the quota is back and the session is closed, **▶️ atlas-docs 已开始自动续跑** (resume started) and **✅ atlas-docs 自动续跑完成** (resume finished) follow.
+It reads: *atlas-docs was cut off by the usage limit · source, model, time and session name · the 5-hour limit is used up and resets at 04:30 · auto-resume on: AI Resume will resume it once the quota is back; while the session is open it stays out of the way, and resumes after you close it.* Once the quota is back and the session is closed, **▶️ atlas-docs 已开始自动续跑** (resume started) and **✅ atlas-docs 自动续跑完成** (resume finished) follow.
 
 ### Checks the budget before spawning subagents (trial run by default)
 
@@ -81,8 +81,8 @@ It reads: *atlas-docs was cut off by the usage limit · source, model, time and 
 ```mermaid
 flowchart TB
     accTitle: How AI Resume resumes a session
-    accDescr: When an armed project's session hits the usage limit, an open session is left to Claude Code's built-in auto-continue; a closed one is checked by AI Resume project by project and, only when every check passes, resumed with claude --resume, with Feishu messages along the way.
-    hit(["⏸️ An armed session<br/>hits the usage limit"]) --> open{"Still open?"}
+    accDescr: When a session in a project with auto-resume on hits the usage limit, an open session is left to Claude Code's built-in auto-continue; a closed one is checked by AI Resume project by project and, only when every check passes, resumed with claude --resume, with Feishu messages along the way.
+    hit(["⏸️ Auto-resume session<br/>hits the usage limit"]) --> open{"Still open?"}
     open -- "open" --> native["Claude Code's built-in<br/>auto-continue handles it"]
     native -. "not continued<br/>10 min later" .-> remind(["📱 Feishu reminder"])
     native -. "you close it" .-> gate
@@ -103,7 +103,7 @@ Notifications take a separate path: Claude Code's hooks and OpenCode's plugin wr
 | Windows 10 / 11 | The interface runs on WebView2: built into Windows 11; on Windows 10, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if it's missing |
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | Built from source for now |
 | [Claude Code](https://claude.com/claude-code) 2.1.139 or newer | `claude.exe` on `PATH`, logged in with your Claude account |
-| Node.js and the official [lark-cli](https://github.com/larksuite/cli) | For Feishu notifications: `npm i -g @larksuite/cli` (verified against 1.0.81), plus a Feishu custom app with its bot enabled. Feishu only for now; Lark (the international edition) isn't supported |
+| Node.js and the official [lark-cli](https://github.com/larksuite/cli) | For Feishu notifications: `npm i -g @larksuite/cli` (verified against 1.0.98), plus a Feishu custom app with its bot enabled. Feishu only for now; Lark (the international edition) isn't supported |
 
 Optional: OpenCode 2.x for its notifications and DeepSeek balance; Codex CLI for Codex quota and resume (hidden by default).
 
@@ -137,7 +137,7 @@ Uninstalling removes the program, the shortcuts and AI Resume's own hook entries
    - Open **工具 › 飞书通知设置…** (Tools › Feishu notification settings), enter the App ID (`cli_…`) and App Secret, and press **保存并验证** (save and verify).
    - Recipient: press **识别** (detect) to pick yourself from the users logged in to lark-cli (if the list is empty, run `lark-cli auth login` for this app first), or paste your `ou_…` open_id and press **保存** (save). An open_id belongs to one app, so it must come from the bot's own app.
    - Close the dialog and press **发送测试** (send test) on the right. **🧪 AI Resume 测试通知** should arrive on your phone. If it doesn't, press **诊断通道** (diagnose) in the dialog, or run `notify check` below.
-4. **Arm**, that is, hand projects over to AI Resume. Tick the projects to guard in the resume queue. Each one follows the model its session last used (**沿用会话**) unless you pick another. Press **预览…** to see each project's current verdict, then **布防** (Arm). Arming pins each project to its most recent session at that moment, so arm after the work has started; a session you start in that project later isn't covered until you disarm and arm again. Arming is one-shot by default and disarms once every project is done; to resume after every interruption, turn on **工具 › 连续模式** (Tools › Continuous mode), which applies from the next arm.
+4. **Turn on auto-resume**, that is, hand projects over to AI Resume. Tick the projects to guard in the resume queue. Each one follows the model its session last used (**沿用会话**) unless you pick another. Press **预览…** to see each project's current verdict, then **开启续跑** (Turn on auto-resume). Turning it on pins each project to its most recent session at that moment, so do it after the work has started; a session you start in that project later isn't covered until you press **停止续跑** (Stop) and turn it on again. It is one-shot by default and turns itself off once every project is done; to resume after every interruption, turn on **工具 › 连续模式** (Tools › Continuous mode), which applies the next time you turn it on.
 
 To double-check the setup:
 
@@ -163,7 +163,7 @@ When the panel footer reads **后台服务运行中** (background service runnin
 <details>
 <summary><b>Doesn't Claude Code already continue on its own?</b></summary>
 
-It does, but only for interactive sessions that are still open, and it doesn't wait for Remote Control sessions or weekly limits that won't reset for more than a day. AI Resume only resumes closed sessions. It never touches an open one (Remote Control included); for an armed project, if the session still hasn't continued 10 minutes after the quota is back, it sends one Feishu reminder, so you can carry on yourself or close the session and hand it over. See the [table above](#why).
+It does, but only for interactive sessions that are still open, and it doesn't wait for Remote Control sessions or weekly limits that won't reset for more than a day. AI Resume only resumes closed sessions. It never touches an open one (Remote Control included); if auto-resume is on for the project and the session still hasn't continued 10 minutes after the quota is back, it sends one Feishu reminder, so you can carry on yourself or close the session and hand it over. See the [table above](#why).
 
 </details>
 
@@ -184,7 +184,7 @@ Resuming continues your original session on your subscription, exactly as if you
 <details>
 <summary><b>What happens when a resume fails?</b></summary>
 
-It depends on when. Anything that stops a resume before it starts (session just opened, token about to expire, configuration just changed) only skips this round, and the next round judges again. If something goes wrong after the resume process has started, the round stops and that project isn't resumed on its own again until you check, disarm and arm again. A project that hits the limit again right after resuming goes back to waiting instead of hogging the queue.
+It depends on when. Anything that stops a resume before it starts (session just opened, token about to expire, configuration just changed) only skips this round, and the next round judges again. If something goes wrong after the resume process has started, the round stops and that project isn't resumed on its own again until you check, stop it and turn it on again. A project that hits the limit again right after resuming goes back to waiting instead of hogging the queue.
 
 </details>
 
@@ -205,7 +205,7 @@ Yes. Resuming doesn't depend on Feishu; without it you just don't get the comple
 <details>
 <summary><b>How do I keep working from my phone?</b></summary>
 
-Use Claude Code's official [Remote Control](https://code.claude.com/docs/en/remote-control) (`claude remote-control`). It needs a Claude subscription login, and the local `claude` process has to keep running, which also keeps the login token renewed. The session still runs on this machine, so hooks fire and notifications go out as usual. While a Remote Control session is open, AI Resume stays out of it, and Claude Code doesn't auto-continue it after a limit either; for an armed project, the Feishu reminder 10 minutes after the quota is back is your cue to continue from the phone. AI Resume itself is not a chat bot.
+Use Claude Code's official [Remote Control](https://code.claude.com/docs/en/remote-control) (`claude remote-control`). It needs a Claude subscription login, and the local `claude` process has to keep running, which also keeps the login token renewed. The session still runs on this machine, so hooks fire and notifications go out as usual. While a Remote Control session is open, AI Resume stays out of it, and Claude Code doesn't auto-continue it after a limit either; if auto-resume is on for the project, the Feishu reminder 10 minutes after the quota is back is your cue to continue from the phone. AI Resume itself is not a chat bot.
 
 </details>
 
@@ -213,7 +213,7 @@ Use Claude Code's official [Remote Control](https://code.claude.com/docs/en/remo
 <summary><b>What about Codex, OpenCode, Cline and Qoder?</b></summary>
 
 - **OpenCode 2.x**: completion notifications, plus the balance of the DeepSeek account it uses (display only, never used to resume).
-- **Codex**: hidden by default. **视图 › 显示 Codex** (View › Show Codex) adds its quota tile and offers it as the resume provider. It uses your official ChatGPT/OpenAI login from `%USERPROFILE%\.codex\auth.json`. Resuming requires exactly Codex 0.148.0 and a `managed_config.toml` in the Codex configuration folder, both checked when you arm. Codex's session records carry no structured rate-limit evidence, so a project is queued when its model is observed limited, and resumes when every account window is below 100%.
+- **Codex**: hidden by default. **视图 › 显示 Codex** (View › Show Codex) adds its quota tile and offers it as the resume provider. It uses your official ChatGPT/OpenAI login from `%USERPROFILE%\.codex\auth.json`. Resuming requires exactly Codex 0.148.0 and a `managed_config.toml` in the Codex configuration folder, both checked when you turn auto-resume on. Codex's session records carry no structured rate-limit evidence, so a project is queued when its model is observed limited, and resumes when every account window is below 100%.
 - **Codex, Cline and Qoder completion notifications**: "finished" only, hidden by default; turn them on under **视图 › 显示其他通知源** (View › Show other notification sources). Codex needs you to trust the hook once with `/hooks` inside Codex, and only new sessions pick it up.
 - When quota can't be verified, it waits; it never switches providers to rerun.
 
@@ -265,7 +265,7 @@ With a Feishu recipient set, the background service reminds you 3 days, 2 days, 
 <details>
 <summary><b>When does it resume?</b></summary>
 
-While armed, each project is judged on its own, and anything that can't be verified means wait, never go:
+While auto-resume is on, each project is judged on its own, and anything that can't be verified means wait, never go:
 
 - **Interrupted?** The session transcript must end in a usage-limit interruption that hasn't been resumed yet. A session you already continued yourself in a client counts as done (**已在客户端继续**).
 - **Quota back for its model?** This round's live reading must show the 5-hour and 7-day windows below 100%, and no full weekly limit that applies to this model. A per-model weekly limit applies to its own model family (an unrecognised family is assumed to apply).
@@ -318,7 +318,7 @@ Without a subcommand, `AiResume.Worker.exe` runs as the background service, whic
 
 - Run `install` from the new build. It rewrites the Claude Code hooks into exec form with `StopFailure`, moves an enabled OpenCode notification to the 2.x directory plugin, and deletes the unused `claude-oauth-token.bin`.
 - Open **飞书通知设置** and press **导入旧版凭据** (import the old credential), or enter the bot credential again. The recipient already in `config.json` carries over.
-- Disarm and arm again. The Claude account identity now comes from Claude Code's account record instead of the rotating access token, so a v2.1 arm no longer matches (an interrupted project shows **账号已变化 · 重新布防**, account changed, re-arm); re-arming also pins each project's model.
+- Stop auto-resume and turn it on again. The Claude account identity now comes from Claude Code's account record instead of the rotating access token, so auto-resume set up under v2.1 no longer matches (an interrupted project shows **账号已变化 · 重新开启**, account changed, turn it back on); turning it back on also pins each project's model.
 - AI Resume no longer manages cc-connect and leaves its scheduled task, npm package and `%USERPROFILE%\.cc-connect\` untouched. If you're done with it, remove them yourself; that folder holds plaintext secrets, so rotate those too.
 - The Codex, Cline and Qoder notification switches moved to **视图 › 显示其他通知源**; sources you had on stay on.
 - The DeepSeek tile now shows the account behind OpenCode's DeepSeek key; `DEEPSEEK_API_KEY` is only a fallback when OpenCode has none.
@@ -332,7 +332,7 @@ dotnet test csharp\AiResume.sln
 dotnet build csharp\AiResume.sln -c Release --no-restore -warnaserror
 ```
 
-The tests use only temporary state, synthetic sessions and injected runners: they never resume a real session, modify a real project or make a paid model call. Some of them need Node.js on `PATH` to drive the panel's view model and the OpenCode plugin. `AiResume.Gui.exe --screenshot <png>` renders the panel off-screen with synthetic data (add `--screenshot-unarmed` for the unarmed state); point `AIRESUME_SHADOW_DIR` at a temporary folder first so the run leaves your real state alone.
+The tests use only temporary state, synthetic sessions and injected runners: they never resume a real session, modify a real project or make a paid model call. Some of them need Node.js on `PATH` to drive the panel's view model and the OpenCode plugin. `AiResume.Gui.exe --screenshot <png>` renders the panel off-screen with synthetic data (add `--screenshot-unarmed` for the auto-resume-off state); point `AIRESUME_SHADOW_DIR` at a temporary folder first so the run leaves your real state alone.
 
 ## Documentation
 

@@ -12,7 +12,7 @@ public sealed record ResumeExecutionPlan(AgentCommand Command, IReadOnlyList<str
     public void Dispose() => ConfigurationLease?.Dispose();
 }
 
-/// <summary>布防只核验执行条件，不检查会话占用;启动前才要求会话空闲、令牌够用。</summary>
+/// <summary>开启续跑只核验执行条件，不检查会话占用;启动前才要求会话空闲、令牌够用。</summary>
 public enum ExecutionPurpose
 {
     Arm,
@@ -73,7 +73,7 @@ public sealed class ProviderExecutionPlan : IProviderExecutionPlan
         try
         {
             ResumeExecutionPlan plan = CreateCore(project, config, lease, purpose);
-            if (!lease.IsCurrent) throw new InvalidOperationException("配置在验证期间发生变化，请重新布防");
+            if (!lease.IsCurrent) throw new InvalidOperationException("配置在验证期间发生变化，请重新开启续跑");
             return plan with { ConfigurationLease = lease };
         }
         catch { lease.Dispose(); throw; }
@@ -81,13 +81,13 @@ public sealed class ProviderExecutionPlan : IProviderExecutionPlan
 
     private ResumeExecutionPlan CreateCore(ProjectRef project, ProductConfig config, ExecutionConfigLease lease, ExecutionPurpose purpose)
     {
-        ResumeTarget target = config.ResumeTarget ?? throw new InvalidOperationException("需要重新选择供应商并布防");
+        ResumeTarget target = config.ResumeTarget ?? throw new InvalidOperationException("需要重新选择供应商并开启续跑");
         ProviderConnection? connection = _registry.Find(target.ProviderId);
         if (!target.IsValid || target.ModelId != config.ResumeModel ||
             connection?.Identity != target.ProviderIdentity || connection.Agent != target.Agent)
-            throw new InvalidOperationException("供应商或账号已改变，需要重新布防");
+            throw new InvalidOperationException("供应商或账号已改变，需要重新开启续跑");
         string model = ResumeTarget.EffectiveModel(project, target);
-        if (!ProviderModels.IsSafeId(model)) throw new InvalidOperationException("项目的续跑模型无效，请重新布防");
+        if (!ProviderModels.IsSafeId(model)) throw new InvalidOperationException("项目的续跑模型无效，请重新开启续跑");
         if (!_sessions.Matches(target.Agent, project)) throw new InvalidOperationException("原生会话归属无法核实");
         AgentCommand command = _command(target.Agent) ?? throw new InvalidOperationException(target.Agent == "codex" ? "找不到 Codex 程序" : "找不到 Claude Code 程序");
         var arguments = new List<string>(command.Prefix);
@@ -127,7 +127,7 @@ public sealed class ProviderExecutionPlan : IProviderExecutionPlan
             if (!_codexWriterLockVerified()) throw new InvalidOperationException("当前 Codex 的原生会话独占锁尚未核实，请使用原客户端续跑");
             CodexProviderCredentials credentials = connection.Credentials;
             if (credentials.QueryParameters.Count > 0 || credentials.WireApi != "responses")
-                throw new InvalidOperationException("当前供应商协议或查询参数无法固定，请在客户端调整后重新布防");
+                throw new InvalidOperationException("当前供应商协议或查询参数无法固定，请在客户端调整后重新开启续跑");
             if (!lease.Holds(Path.Combine(_codexHome, "managed_config.toml")))
                 throw new InvalidOperationException("Codex 管理配置的存在性无法锁定，当前只读取模型与额度，请使用原客户端续跑");
             void Override(string key, string value) => arguments.AddRange(new[] { "-c", key + "=" + value });

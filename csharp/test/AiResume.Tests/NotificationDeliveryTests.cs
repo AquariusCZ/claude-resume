@@ -18,6 +18,10 @@ public sealed class NotificationDeliveryTests
     [Theory]
     // lark-cli 1.0.81 本机录制与官方 ERROR_CONTRACT 形状;只保留分类所需字段。
     [InlineData(1, """{"ok":false,"error":{"type":"api","subtype":"unknown","message":"keychain Get failed: dpapi unprotect failed: x"}}""", "keychain_unavailable", NotifyScope.Channel, false)]
+    // 1.0.95 起钥匙串失败包成 internal/storage,message 仍以 "keychain <op> failed:" 开头(上游 v1.0.98 internal/keychain/keychain.go wrapError);
+    // 同一类别里不是钥匙串的存储失败照旧按条目级未知处理。
+    [InlineData(5, """{"ok":false,"error":{"type":"internal","subtype":"storage","message":"keychain Get failed: dpapi unprotect failed: x"}}""", "keychain_unavailable", NotifyScope.Channel, false)]
+    [InlineData(5, """{"ok":false,"error":{"type":"internal","subtype":"storage","message":"save failed"}}""", "unknown", NotifyScope.Item, false)]
     [InlineData(1, """{"ok":false,"error":{"type":"api","subtype":"rate_limit","code":230020,"message":"rate"}}""", "rate_limit", NotifyScope.Channel, false)]
     [InlineData(1, """{"ok":false,"error":{"type":"api","code":99991400,"message":"too many"}}""", "rate_limit", NotifyScope.Channel, false)]
     [InlineData(4, """{"ok":false,"error":{"type":"network","subtype":"timeout","message":"t"}}""", "network", NotifyScope.Channel, false)]

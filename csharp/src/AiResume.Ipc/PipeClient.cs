@@ -4,7 +4,9 @@ using System.Text.Json;
 
 namespace AiResume.Ipc;
 
-public sealed record WorkerPingInfo(string Version, int? ProcessId);
+/// <param name="ExecutablePath">应答进程自报的可执行路径;旧版 Worker 不报,为 null。</param>
+/// <param name="StartedAtUnixMs">应答进程自报的启动时间;旧版 Worker 不报,为 null。</param>
+public sealed record WorkerPingInfo(string Version, int? ProcessId, string? ExecutablePath = null, long? StartedAtUnixMs = null);
 
 /// <summary>
 /// Named Pipe 客户端(Stage 2-G,GUI 探测 Worker 用)。
@@ -100,7 +102,13 @@ public sealed class PipeClient : IDisposable
                              pidElement.TryGetInt32(out int parsedPid)
                 ? parsedPid
                 : null;
-            return new WorkerPingInfo(version, processId);
+            string? executablePath = payload.TryGetProperty("executablePath", out JsonElement pathElement) && pathElement.ValueKind == JsonValueKind.String
+                ? pathElement.GetString()
+                : null;
+            long? startedAtUnixMs = payload.TryGetProperty("startedAtUnixMs", out JsonElement startedElement) && startedElement.TryGetInt64(out long parsedStarted)
+                ? parsedStarted
+                : null;
+            return new WorkerPingInfo(version, processId, executablePath, startedAtUnixMs);
         }
         catch (OperationCanceledException)
         {

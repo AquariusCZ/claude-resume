@@ -10,7 +10,7 @@ namespace AiResume.Tests;
 /// <summary>
 /// S10-O/P3 故障注入:持久状态文件在各种「写到一半」形态下,程序是安全失败还是静默错误?
 /// 覆盖 C# 侧全部持久化状态:产品配置(config.json)、项目索引(project-index.json)、
-/// 布防周期状态(product_state 表)、run store/登记表/事件队列(runs.db 的
+/// 续跑周期状态(product_state 表)、run store/登记表/事件队列(runs.db 的
 /// runs/process_registry/run_events/outbox 表,同库同损)。
 ///
 /// 红线:损坏输入不得默认成危险值(armed=true / enabled=true / skipPermissions=true)。
@@ -292,7 +292,7 @@ public sealed class FaultInjectionTests : IDisposable
     }
 
     // ================================================================
-    // 三、布防周期状态 product_state(ProductStateStore)
+    // 三、续跑周期状态 product_state(ProductStateStore)
     // ================================================================
 
     [Fact]

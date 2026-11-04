@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using AiResume.Core;
 using AiResume.Core.Abstractions;
@@ -21,6 +23,9 @@ namespace AiResume.Ipc;
 /// </summary>
 public sealed class NamedPipeServer : IAsyncDisposable
 {
+    /// <summary>本进程的启动时间(Unix 毫秒),随 pong 自报;取一次就够。</summary>
+    private static readonly long StartedAtUnixMs = new DateTimeOffset(System.Diagnostics.Process.GetCurrentProcess().StartTime).ToUnixTimeMilliseconds();
+
     private readonly string _pipeName;
     private string _mutexName;
     private readonly ITaskOrchestrator _orchestrator;
@@ -161,14 +166,40 @@ public sealed class NamedPipeServer : IAsyncDisposable
     ///
     /// `Global\` 需要 SeCreateGlobalPrivilege,标准用户不一定有,所以失败时退回
     /// `Local\`:退回后跨会话保护没有了,但同会话保护仍在,**比直接起不来好**。
+    ///
+    /// 但「拒绝访问」有两种:没有建全局对象的权限(可以退回),或者全局互斥体已经在、只是这个令牌打不开
+    /// (S4U 计划任务建的互斥体,默认 DACL 不给交互会话)。后者退回 `Local\` 就会多跑出一个 Worker,必须当成已有实例。
     /// </summary>
+    private static bool MutexExists(string name)
+    {
+        try
+        {
+            using Mutex existing = Mutex.OpenExisting(name);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or IOException)
+        {
+            return false;
+        }
+    }
+
     private void AcquireSingleInstanceMutex()
     {
+        string globalName = @"Global\" + _pipeName + "-mutex";
         bool createdNew;
         try
         {
-            _mutex = new Mutex(initiallyOwned: false, @"Global\" + _pipeName + "-mutex", out createdNew);
-            _mutexName = @"Global\" + _pipeName + "-mutex";
+            _mutex = new Mutex(initiallyOwned: false, globalName, out createdNew);
+            _mutexName = globalName;
+        }
+        catch (UnauthorizedAccessException) when (MutexExists(globalName))
+        {
+            _mutexName = globalName;
+            createdNew = false;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or NotSupportedException)
         {
@@ -177,7 +208,7 @@ public sealed class NamedPipeServer : IAsyncDisposable
 
         if (!createdNew)
         {
-            _mutex.Dispose();
+            _mutex?.Dispose();
             _mutex = null;
             throw new InvalidOperationException(
                 $"Named Pipe 单实例互斥体已存在({_mutexName});另一个 AI Resume Worker 实例已在运行,本实例拒绝启动。");
@@ -187,7 +218,7 @@ public sealed class NamedPipeServer : IAsyncDisposable
         {
             // 刚创建的互斥体必然立即获得所有权;AbandonedMutexException 表示前一持有者异常终止,
             // 此时所有权已转移给当前线程,继续视为持有。
-            _mutex.WaitOne(0);
+            _mutex!.WaitOne(0);
             _mutexOwned = true;
         }
         catch (AbandonedMutexException)
@@ -196,16 +227,33 @@ public sealed class NamedPipeServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 建一个管道实例,显式只授权当前用户(按 SID)。默认安全描述符取自进程令牌的默认 DACL:S4U 计划任务(会话 0)的令牌
+    /// 只授权它自己的登录会话,同一用户的交互会话(控制面、install)以读写方式连接会被拒,界面于是只能显示「后台服务未核实」,
+    /// install 也核验不了新 Worker(2026-11-03 实测 Access denied)。按用户 SID 授权后跨登录会话可连,
+    /// 默认给 Everyone 的只读也随之去掉。
+    /// </summary>
+    private NamedPipeServerStream CreateServerStream()
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(
+            WindowsIdentity.GetCurrent().User!, PipeAccessRights.FullControl, AccessControlType.Allow));
+        return NamedPipeServerStreamAcl.Create(
+            _pipeName,
+            PipeDirection.InOut,
+            NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            inBufferSize: 0,
+            outBufferSize: 0,
+            security);
+    }
+
     private async Task AcceptLoopAsync()
     {
         while (!_stopCts.IsCancellationRequested)
         {
-            var stream = new NamedPipeServerStream(
-                _pipeName,
-                PipeDirection.InOut,
-                NamedPipeServerStream.MaxAllowedServerInstances,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous);
+            NamedPipeServerStream stream = CreateServerStream();
 
             try
             {
@@ -329,7 +377,8 @@ public sealed class NamedPipeServer : IAsyncDisposable
                         Type = PipeProtocol.ResponsePong,
                         CorrelationId = request.CorrelationId,
                         Payload = JsonSerializer.SerializeToElement(
-                            new { version = PipeProtocol.Version, processId = Environment.ProcessId }, IpcJson.Options),
+                            // 路径与启动时间给 install 用:经计划任务拉起时拿不到 PID,靠它们认出应答的是不是刚拉起的那一份。
+                            new { version = PipeProtocol.Version, processId = Environment.ProcessId, executablePath = Environment.ProcessPath, startedAtUnixMs = StartedAtUnixMs }, IpcJson.Options),
                     };
 
                 case PipeProtocol.CommandStart:

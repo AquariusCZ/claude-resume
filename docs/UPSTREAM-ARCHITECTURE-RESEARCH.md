@@ -52,7 +52,7 @@ cc-connect 是 Go 实现的多 Agent、多消息平台桥接器。当前源码�
 ### 不能直接替代的部分
 
 - cc-connect 没有 AI Resume 的 Claude 配额检测和限额后自动续跑状态机。
-- 没有现有 GUI 的八项目动态发现、布防/预演和 Windows 安装升级语义。
+- 没有现有 GUI 的八项目动态发现、开启续跑/预演和 Windows 安装升级语义。
 - 没有 Cline VS Code 扩展的可靠 TaskComplete 边界；仓库中的 Copilot 是 Copilot CLI，不等同于 `DeepSeek V4 for Copilot Chat` 扩展。
 - 直接迁移会引入 Go sidecar、第二份配置和会话数据迁移问题。若同时让旧 Node agent 与 cc-connect 接收飞书事件，会产生重复回复和双写会话。
 - cc-connect 自身也有较大的核心文件，不能把“采用上游”误解成“上游没有复杂度”。它的价值主要在已经稳定下来的接口、测试矩阵和运维契约。
@@ -212,11 +212,11 @@ lark-cli 是 larksuite 团队维护的官方 CLI。README 当前声明 18 个业
 | 2 | C# 基础设施 | .NET 10 WPF + Worker Service + Named Pipe + SQLite/WAL + 结构化日志 + DPAPI/Credential Manager shadow 骨架可构建；`TaskOrchestrator`、`ProcessSupervisor`、`ProviderAdapter`、`RunStore`、`HealthProbe`、`Transport` 实现 RunContract Start/Status/Cancel；单实例、锁竞争、崩溃恢复、安装卸载通过 |
 | 3 | lark-cli 试点 | 独立测试应用中封装 envelope/catalog/ndjson/binary、显式 bot/user 身份、scope、exit 10 高风险确认、超时/取消/脱敏；只读消息/文档/日历和错误场景通过 |
 | 4 | cc-connect 试点 | 用实际 1.4.1 二进制和独立测试项目验证 Codex/Claude Code/DeepSeek V4 Flash 新建/resume、用户隔离、项目路由、停止、进度、图片、完成提示、崩溃恢复；wrapper 不满足则新 ADR |
-| 5 | 产品状态迁移 | 项目发现、provider 健康、Claude 限额、布防周期、RunStore/进程登记迁至 C# shadow；15-30 秒观察、静默不失败、断电、PID 复用、CIM 失败 fail-closed；旧系统仍是唯一生产 writer |
+| 5 | 产品状态迁移 | 项目发现、provider 健康、Claude 限额、续跑周期、RunStore/进程登记迁至 C# shadow；15-30 秒观察、静默不失败、断电、PID 复用、CIM 失败 fail-closed；旧系统仍是唯一生产 writer |
 | 6 | 会话与任务迁移 | cc-connect 接管测试应用聊天、查询、修改和原生 Agent session；多用户/项目/provider 并发、旧卡、重复事件、延迟回调、停止竞态通过 |
 | 7 | GUI 迁移 | C# WPF 覆盖现有核心工作流、DPI/缩放、模型不可用、会话管理和日志导出；旧 GUI 只作回滚入口且不双写 |
 | 8 | Hook 与部署 | C# 单文件 hook + completion outbox；Codex/Claude Code/Cline 真机边界、subagent/projectless/internal-run 零误报；原子安装升级卸载和旧 hook 恢复通过 |
-| 9 | 数据迁移演练 | JSON、marker、会话映射幂等迁入 SQLite；数量、哈希、session ID、权限和布防周期对账；原文件只备份不删除 |
+| 9 | 数据迁移演练 | JSON、marker、会话映射幂等迁入 SQLite；数量、哈希、session ID、权限和续跑周期对账；原文件只备份不删除 |
 | 10 | 生产切换 | 维护窗口先停 Node 再启动 C# 服务与 cc-connect；确认唯一消费者；聊天、查询、修改、停止、图片、通知、重启冒烟；P0/P1 失败立即回滚 |
 | 11 | 收尾 | 删除失去职责的 Node/PowerShell 模块；依赖、残留进程/任务/启动项、秘密泄漏、文档和完整回归通过；迁移备份保留一个版本周期 |
 

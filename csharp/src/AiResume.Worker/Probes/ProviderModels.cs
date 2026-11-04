@@ -22,6 +22,12 @@ public sealed record ProviderModelCatalog(
 /// </summary>
 public static class ProviderModels
 {
+    /// <summary>
+    /// 目录还有下一页时的问题文案。<see cref="ProviderCatalogService"/> 认这句话去翻页,两边必须是同一个常量——
+    /// 改了一边的措辞,多页目录就会一直显示「模型目录未核实」、开不了续跑。
+    /// </summary>
+    public const string MorePagesProblem = "供应商目录尚有后续分页，暂不能开启续跑";
+
     public const int MaxBytes = 1024 * 1024;
     public const int MaxModels = 4096;
 
@@ -54,7 +60,7 @@ public static class ProviderModels
 
             bool more = root.TryGetProperty("has_more", out JsonElement hasMore) && hasMore.ValueKind != JsonValueKind.False;
             return new ProviderModelCatalog(models, !more, source, DateTimeOffset.UtcNow,
-                more ? "供应商目录尚有后续分页，暂不能布防" : null);
+                more ? MorePagesProblem : null);
         }
         catch (JsonException)
         {

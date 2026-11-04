@@ -56,13 +56,13 @@ public sealed class GuiPageContractTests
         // 供应商目录刷新失败时旧条目一律降级为未核实，不保留旧绿。
         Assert.Contains("modelsVerified: false, quotaKnown: false", html, StringComparison.Ordinal);
         Assert.Contains("balance: null", html, StringComparison.Ordinal);
-        // 布防请求逐项目带模型;刷新只读元数据，不调用推理。
+        // 开启续跑的请求逐项目带模型;刷新只读元数据，不调用推理。
         Assert.Contains("AR.armRequest(pickedRows(), providerId, continuousNext())", html, StringComparison.Ordinal);
         Assert.Contains("call('arm.set', request", html, StringComparison.Ordinal);
-        // 布防请求带上本窗口看到的周期,另一个窗口刚布防过时后端拒绝而不是静默替换。
+        // 开启续跑的请求带上本窗口看到的周期,另一个窗口刚开启过时后端拒绝而不是静默替换。
         Assert.Contains("const beforeCycle = (arm && arm.cycleId) || '';", html, StringComparison.Ordinal);
         Assert.Contains("expectCycleId: beforeCycle", html, StringComparison.Ordinal);
-        // 对账时「已布防」必须是本次请求建立的周期:周期号变了、队列正是这次提交的项目(另一个窗口的布防不算这边成功)。
+        // 对账时「已开启续跑」必须是本次请求建立的周期:周期号变了、队列正是这次提交的项目(另一个窗口开启的不算这边成功)。
         Assert.Contains("arm.cycleId !== beforeCycle && sameQueue()", html, StringComparison.Ordinal);
         // 请求超时只能说「结果未确认」,不能断言没有成功。
         Assert.Contains("{ timeout: true }", html, StringComparison.Ordinal);
@@ -72,6 +72,12 @@ public sealed class GuiPageContractTests
         // 飞书设置对话框里没有 submit 按钮:Enter 不会变成「关闭」把刚填的凭据清掉。
         Assert.DoesNotContain("<button class=\"btn\" value=\"close\">关闭</button>\n    </div>\n    <div id=\"fsOut\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"fsClose\"", html, StringComparison.Ordinal);
+        // 已保存的凭据与收件人给摘要(看得见保存了什么),不再只把遮蔽后的 App ID 塞进空输入框的占位符。
+        Assert.Contains("id=\"fsCredSaved\"", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"fsRcptSaved\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("重新填写会替换", html, StringComparison.Ordinal);
+        // 「布防」已全面改叫「开启续跑 / 停止续跑」(注释也是),不留旧说法。
+        Assert.DoesNotContain("布防", html, StringComparison.Ordinal);
         Assert.Contains("hooks.json 并登记信任", html, StringComparison.Ordinal);
         Assert.DoesNotContain("claude.token", html, StringComparison.Ordinal);
         Assert.DoesNotContain("feishu.status", html, StringComparison.Ordinal);
@@ -231,6 +237,14 @@ public sealed class GuiPageContractTests
             m = AR.notifyModel(list, { ...healthy, settingsVerified: true }, {}, now, true);
             assert.equal(m.robot.text, '可送达'); assert.equal(m.robot.led, 'ok');
             assert.equal(m.note, '发给 ou_0123…cdef'); assert.match(m.robot.title, /应用 cli_a1…7f/);
+            // 认不出名字时如实写遮蔽后的 open_id,悬停说清没认出来;认出了就写名字,open_id 进悬停
+            assert.match(m.noteTitle, /暂未认出/);
+            m = AR.notifyModel(list, { ...healthy, settingsVerified: true, recipientName: '张三' }, {}, now, true);
+            assert.equal(m.note, '发给 张三'); assert.equal(m.noteTitle, '张三 · open_id ou_0123…cdef');
+            // 超长名字截短,窄右栏一行放得下
+            assert.equal(AR.notifyModel(list, { ...healthy, recipientName: '一二三四五六七八九十甲乙丙丁' }, {}, now, true).note, '发给 一二三四五六七八九十甲…');
+            // 对话框状态行用的原因不带应用标识(应用与收件人在对话框里各有一行)
+            assert.doesNotMatch(m.dialogWhy, /cli_a1/);
             // 通知由后台 Worker 投递:它不在时历史上的成功记录也不能让这一行显示「可送达」。
             const down = AR.notifyModel(list, healthy, {}, now, false).robot;
             assert.equal(down.led, 'bad'); assert.equal(down.text, '后台服务未运行');
@@ -296,7 +310,7 @@ public sealed class GuiPageContractTests
     }
 
     [Fact]
-    public void 队列每项目模型_沿用会话或手选_读不出就不能布防_布防后固定()
+    public void 队列每项目模型_沿用会话或手选_读不出就不能开启续跑_开启后固定()
         => RunViewModel("""
             const now = 1800000000;
             const models = [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5' }, { id: 'claude-fable-5-1', name: 'Claude Fable 5.1' }];
@@ -322,7 +336,7 @@ public sealed class GuiPageContractTests
             assert.ok(r.options.some(o => o.value === 'claude-fable-5-1' && /待核实/.test(o.label)));
             assert.equal(r.status.text, '模型目录未核实');
             r = AR.rowModel(item, { ...base });
-            assert.ok(!r.armable, '会话事实还没读到就不能布防');
+            assert.ok(!r.armable, '会话事实还没读到就不能开启续跑');
             r = AR.rowModel(item, { ...base, picked: false, preview: { sessionModel: 'claude-opus-5-5', evidence: 'clear', session: 'idle' } });
             assert.equal(r.mode, 'idle', '没勾选的行不出模型下拉'); assert.ok(!r.armable); assert.match(r.status.text, /最近会话/);
             r = AR.rowModel(item, { ...base, preview: { sessionModel: 'claude-opus-5-5', evidence: 'interrupted', interruptedAtUnix: now - 600, session: 'in-use' } });
@@ -338,12 +352,12 @@ public sealed class GuiPageContractTests
             // 手选的模型已不在实时目录:当作没选,要求重选,不得提交旧 ID。
             r = AR.rowModel(item, { ...base, chosen: 'claude-retired-4', preview: { sessionModel: 'claude-opus-5-5', evidence: 'clear', session: 'idle' } });
             assert.ok(r.needsChoice); assert.equal(r.value, '__gone'); assert.equal(r.options[0].value, '__gone'); assert.match(r.status.text, /已下线/);
-            assert.ok(!r.armable, '手选的模型下线了必须重选,不能悄悄改用会话模型布防'); assert.equal(r.effectiveModel, '');
+            assert.ok(!r.armable, '手选的模型下线了必须重选,不能悄悄改用会话模型开启续跑'); assert.equal(r.effectiveModel, '');
             assert.equal(AR.rowModel(item, { ...base, armed: true, armProject: null }).mode, 'none');
-            // 在布防队列里却没有逐项目数据(状态库读不出):不能肯定地说「不在本轮布防」。
+            // 在续跑队列里却没有逐项目数据(状态库读不出):不能肯定地说「未加入本轮续跑」。
             r = AR.rowModel(item, { ...base, armed: true, armProject: null, inCycle: true });
             assert.equal(r.status.text, '状态未核实'); assert.equal(r.status.cls, 'wait');
-            assert.equal(AR.rowModel(item, { ...base, armed: true, armProject: null, inCycle: false }).status.text, '不在本轮布防');
+            assert.equal(AR.rowModel(item, { ...base, armed: true, armProject: null, inCycle: false }).status.text, '未加入本轮续跑');
 
             const req = AR.armRequest([
               { path: 'C:\\a', chosen: '', effectiveModel: 'claude-opus-5-5' },
@@ -354,7 +368,7 @@ public sealed class GuiPageContractTests
             assert.equal(AR.pickSummary([{ effectiveModel: 'claude-opus-5-5' }, { effectiveModel: 'claude-opus-5-5' }, { effectiveModel: 'claude-fable-5-1' }], models),
               '已选 3 个 · Opus 5.5 ×2 · Fable 5.1 ×1');
 
-            // 供应商下拉:Codex 跟随「显示 Codex」偏好;已布防时只剩布防目标。
+            // 供应商下拉:Codex 跟随「显示 Codex」偏好;已开启续跑时只剩续跑目标。
             const catalog = [{ id: 'claude-subscription', agent: 'claudecode', resumable: true }, { id: 'codex-official', agent: 'codex', resumable: true },
               { id: 'deepseek', agent: 'opencode', resumable: false }];
             assert.deepEqual(AR.providerOptions(catalog, {}, null).map(p => p.id), ['claude-subscription']);
@@ -365,7 +379,7 @@ public sealed class GuiPageContractTests
     [Fact]
     public void 临时工作区显示会话名_没有就写临时会话_其余项目照旧用目录名()
     {
-        // 页面接线:队列行、续跑预览都经视图模型取名字,行的第二行与读屏文本也从它来;状态灯直接用布防项自带的名字。
+        // 页面接线:队列行、续跑预览都经视图模型取名字,行的第二行与读屏文本也从它来;状态灯直接用续跑项自带的名字。
         string html = File.ReadAllText(RepositoryFile("csharp", "src", "AiResume.Gui", "wwwroot", "index.html"));
         Assert.Contains("const label = AR.rowLabel(it, ctx);", html, StringComparison.Ordinal);
         Assert.Contains("<span class=\"nm\" title=\"${esc(label.title)}\">${esc(label.text)}", html, StringComparison.Ordinal);
@@ -412,32 +426,32 @@ public sealed class GuiPageContractTests
             const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
             assert.equal(AR.projectLabel({ ...named, sessionName: family.repeat(21) }, 20).text, family.repeat(19) + '…');
 
-            // 队列行用哪个会话的名字:这一行说的是哪个会话就用哪个。已布防用布防绑定的会话(arm.get 按会话 ID 读的),
-            // 读不到就写「临时会话」,不拿目录里最新会话(可能是布防后 fork 出来的)的名字顶替;未布防用目录里最近的会话。
+            // 队列行用哪个会话的名字:这一行说的是哪个会话就用哪个。已开启续跑时用开启时绑定的会话(arm.get 按会话 ID 读的),
+            // 读不到就写「临时会话」,不拿目录里最新会话(可能是开启续跑后 fork 出来的)的名字顶替;未开启时用目录里最近的会话。
             const queueRow = { ...named, sessionName: '整理发布说明 (fork)' };
             const boundItem = { path: scratchPath, name: 'scratch-2026-10-28-f22194', scratch: true, sessionName: '整理发布说明' };
             assert.equal(AR.rowLabel(queueRow, { armed: false, armProject: null }).text, '整理发布说明 (fork)');
             assert.equal(AR.rowLabel(queueRow, { armed: true, armProject: boundItem }).text, '整理发布说明');
             assert.equal(AR.rowLabel(queueRow, { armed: true, armProject: { ...boundItem, sessionName: undefined } }).text, '临时会话');
-            assert.equal(AR.rowLabel(queueRow, { armed: true, armProject: null }).text, '整理发布说明 (fork)', '不在本轮布防的行照旧');
+            assert.equal(AR.rowLabel(queueRow, { armed: true, armProject: null }).text, '整理发布说明 (fork)', '未加入本轮续跑的行照旧');
             assert.equal(AR.rowLabel(queueRow, { armed: true, armProject: boundItem }, 4).text, '整理发…');
             const plain = { name: 'ledger-api', path: 'C:\\demo\\ledger-api', scratch: false };
             assert.equal(AR.rowLabel(plain, { armed: true, armProject: { path: plain.path, name: 'ledger-api', scratch: false } }).text, 'ledger-api');
 
-            // 状态灯点名项目时用布防项自带的名字(布防绑定的那个会话,截到 20 字);不是临时工作区的照旧用目录名。
+            // 状态灯点名项目时用续跑项自带的名字(开启续跑时绑定的那个会话,截到 20 字);不是临时工作区的照旧用目录名。
             const now = 1800000000;
             const target = { providerId: 'claude-subscription', agent: 'claudecode', modelId: 'claude-opus-5-5' };
             const waiting = { armed: true, selected: [scratchPath], resumeTarget: target, phase: 'waiting', engine: 'Alive',
-              projects: [{ ...boundItem, sessionName: long, status: 'limited', reason: 'session-in-use', reasonText: '会话开着 · 关闭后续跑' }] };
-            assert.equal(AR.beaconModel(waiting, null, now).sub, '一个非常非常长的会话名字超过了二十个字… 会话开着 · 关闭后续跑');
+              projects: [{ ...boundItem, sessionName: long, status: 'limited', reason: 'session-in-use', reasonText: '会话开着 · 关掉才续跑' }] };
+            assert.equal(AR.beaconModel(waiting, null, now).sub, '一个非常非常长的会话名字超过了二十个字… 会话开着 · 关掉才续跑');
             const unnamed = { ...waiting, projects: [{ ...waiting.projects[0], sessionName: undefined }] };
-            assert.equal(AR.beaconModel(unnamed, null, now).sub, '临时会话 会话开着 · 关闭后续跑');
+            assert.equal(AR.beaconModel(unnamed, null, now).sub, '临时会话 会话开着 · 关掉才续跑');
             const unmarked = { ...waiting, projects: [{ ...waiting.projects[0], scratch: undefined }] };
-            assert.equal(AR.beaconModel(unmarked, null, now).sub, 'scratch-2026-10-28-f22194 会话开着 · 关闭后续跑', '没有临时工作区标记就照旧用目录名');
+            assert.equal(AR.beaconModel(unmarked, null, now).sub, 'scratch-2026-10-28-f22194 会话开着 · 关掉才续跑', '没有临时工作区标记就照旧用目录名');
             const running = { ...waiting, phase: 'resuming', projects: [{ ...waiting.projects[0], status: 'running', modelId: 'claude-opus-5-5' }] };
             assert.equal(AR.beaconModel(running, null, now).sub, '一个非常非常长的会话名字超过了二十个字… · Opus 5.5');
-            const rearm = { ...waiting, projects: [{ ...waiting.projects[0], category: 'failure', reason: 'quota:provider-changed', reasonText: '账号已变化 · 重新布防' }] };
-            assert.equal(AR.beaconModel(rearm, null, now).sub, '一个非常非常长的会话名字超过了二十个字… 账号已变化 · 重新布防');
+            const rearm = { ...waiting, projects: [{ ...waiting.projects[0], category: 'failure', reason: 'quota:provider-changed', reasonText: '账号已变化 · 重新开启' }] };
+            assert.equal(AR.beaconModel(rearm, null, now).sub, '一个非常非常长的会话名字超过了二十个字… 账号已变化 · 重新开启');
             const unsettled = { ...waiting, projects: [{ ...waiting.projects[0], status: null, category: 'waiting', reasonText: '会话记录未核实' }] };
             assert.equal(AR.beaconModel(unsettled, null, now).sub, '一个非常非常长的会话名字超过了二十个字… 会话记录未核实');
             """);
@@ -453,8 +467,8 @@ public sealed class GuiPageContractTests
             assert.equal(AR.beaconModel(armed({ engine: 'NotRunning' }), null, now).cls, 'bad');
             assert.equal(AR.beaconModel(armed({ engine: 'CancelPending' }), null, now).cls, 'bad');
             assert.equal(AR.beaconModel(armed({ engine: 'RunActive' }), null, now).cls, 'wait');
-            assert.equal(AR.beaconModel(armed({ engine: 'StateUnverified' }), null, now).head, '布防状态未核实');
-            assert.equal(AR.beaconModel({ armed: false }, null, now).head, '未布防');
+            assert.equal(AR.beaconModel(armed({ engine: 'StateUnverified' }), null, now).head, '续跑状态未核实');
+            assert.equal(AR.beaconModel({ armed: false }, null, now).head, '未开启续跑');
             assert.equal(AR.beaconModel(armed({ resumeTarget: null }), null, now).cls, 'bad');
 
             const expired = AR.loginModel({ verdict: 'LoginExpired' }, now);
@@ -474,8 +488,8 @@ public sealed class GuiPageContractTests
             assert.equal(b.cls, 'wait'); assert.equal(b.head, '等待额度恢复'); assert.match(b.sub, /最早/);
             b = AR.beaconModel(armed({ engine: 'Healthy', projects: [
               { name: 'a', status: 'limited', reason: 'quota:limited', reasonText: '等额度' },
-              { name: 'b', status: 'limited', reason: 'session-in-use', reasonText: '会话开着 · 关闭后续跑' }] }), null, now);
-            assert.equal(b.head, '等待续跑'); assert.equal(b.sub, 'b 会话开着 · 关闭后续跑 · 共 2 个在等');
+              { name: 'b', status: 'limited', reason: 'session-in-use', reasonText: '会话开着 · 关掉才续跑' }] }), null, now);
+            assert.equal(b.head, '等待续跑'); assert.equal(b.sub, 'b 会话开着 · 关掉才续跑 · 共 2 个在等');
             const expiring = AR.loginModel({ verdict: 'LoginExpiring', loginExpiresAtUnix: now + 86400 }, now);
             b = AR.beaconModel(armed({ engine: 'Healthy', projects: [{ name: 'a', status: '', category: 'idle' }] }), expiring, now);
             assert.equal(b.cls, 'wait'); assert.match(b.sub, /^Claude 登录 .+ 到期$/);
@@ -488,8 +502,8 @@ public sealed class GuiPageContractTests
             // 未启动(找不到程序或目录,下一轮自动重试)不是「不会再自动续跑」的执行后失败。
             b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: 'limited', category: 'failure', reason: 'not-started:no-claude', reasonText: '找不到程序或目录' }] }), null, now);
             assert.equal(b.cls, 'wait'); assert.match(b.sub, /找不到程序或目录/);
-            b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: 'limited', category: 'failure', reason: 'quota:provider-changed', reasonText: '账号已变化 · 重新布防' }] }), null, now);
-            assert.equal(b.cls, 'bad'); assert.equal(b.head, '需要重新布防');
+            b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: 'limited', category: 'failure', reason: 'quota:provider-changed', reasonText: '账号已变化 · 重新开启' }] }), null, now);
+            assert.equal(b.cls, 'bad'); assert.equal(b.head, '需要重新开启续跑');
             // 还在核对 / 会话记录未核实:后台服务不会放行,不得说「尚未被限额打断」。
             b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: null, category: 'waiting', reason: 'evidence-unverified', reasonText: '会话记录未核实' }] }), null, now);
             assert.equal(b.cls, 'wait'); assert.equal(b.head, '等待核对');
@@ -497,7 +511,7 @@ public sealed class GuiPageContractTests
             b = AR.beaconModel(armed({ engine: 'Alive', phase: '', projects: [{ name: 'a', category: 'idle' }] }), null, now);
             assert.equal(b.head, '待初始化'); assert.match(b.sub, /后台服务还没接手这一轮/);
             b = AR.beaconModel(armed({ engine: 'Alive', phase: 'blocked', projects: [] }), null, now);
-            assert.equal(b.head, '本轮已停止'); assert.match(b.sub, /不会再自动续跑/);
+            assert.equal(b.head, '本轮不再续跑'); assert.match(b.sub, /停止续跑.*重新开启/);
             b = AR.beaconModel(armed({ engine: 'Stalled', probeAgeSeconds: 1800 }), null, now);
             assert.equal(b.head, '续跑监视卡住', '后台服务进程还在(页脚绿),卡住的是续跑监视'); assert.equal(b.sub, '已 30 分钟未核验额度');
             // 有同名进程但常驻 Worker 不应答:不说监视中，也不报红。
@@ -507,9 +521,73 @@ public sealed class GuiPageContractTests
             const apiTarget = { providerId: 'claude-api', agent: 'claudecode', modelId: 'deepseek-v4' };
             b = AR.beaconModel(armed({ engine: 'Alive', resumeTarget: apiTarget, projects: [{ name: 'a', status: '', category: 'idle' }] }), expired, now);
             assert.equal(b.head, '监视中');
-            // 认不出模型族(额度永远无法核实):不会自己好，要重新布防。
-            b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: 'limited', category: 'failure', reason: 'quota:unknown', detail: 'model-invalid', reasonText: '模型额度无法核实 · 重新布防' }] }), null, now);
-            assert.equal(b.cls, 'bad'); assert.equal(b.head, '需要重新布防');
+            // 认不出模型族(额度永远无法核实):不会自己好，要重新开启续跑。
+            b = AR.beaconModel(armed({ engine: 'Alive', projects: [{ name: 'a', status: 'limited', category: 'failure', reason: 'quota:unknown', detail: 'model-invalid', reasonText: '模型额度无法核实 · 重新开启' }] }), null, now);
+            assert.equal(b.cls, 'bad'); assert.equal(b.head, '需要重新开启续跑');
+            """);
+
+    [Fact]
+    public void 飞书设置_已保存的先给摘要不给空输入框_名字只认当前收件人_诊断项说中文并分组()
+        => RunViewModel("""
+            // 已保存的凭据:摘要里看得见遮蔽后的 App ID,App Secret 只说已加密保存(读不回)
+            let d = AR.feishuDialogModel({ larkCliFound: true, credentialSource: 'env', appIdMasked: 'cli_a1…7f', recipientSet: true, recipientMasked: 'ou_0123…cdef', recipientName: '张三' });
+            assert.equal(d.cred.mode, 'saved'); assert.equal(d.cred.app, 'cli_a1…7f'); assert.match(d.cred.secret, /已加密保存/);
+            assert.equal(d.rcpt.mode, 'saved'); assert.equal(d.rcpt.text, '张三 · ou_0123…cdef');
+            // 认不出名字:如实说名字未识别,不猜
+            d = AR.feishuDialogModel({ credentialSource: 'env', appIdMasked: 'cli_a1…7f', recipientSet: true, recipientMasked: 'ou_0123…cdef' });
+            assert.equal(d.rcpt.text, 'ou_0123…cdef · 名字未识别'); assert.match(d.rcpt.title, /不影响投递/);
+            // 副本读不出:摘要标红并直接给输入框;只有钥匙串:直接给输入框并说清为什么建议保存一份
+            d = AR.feishuDialogModel({ credentialSource: 'env', appIdMasked: null, credentialUnreadable: true, recipientSet: false });
+            assert.equal(d.cred.mode, 'broken'); assert.equal(d.cred.cls, 'bad'); assert.equal(d.rcpt.mode, 'empty');
+            d = AR.feishuDialogModel({ credentialSource: 'keychain', larkCliFound: true, appIdMasked: null, recipientSet: false });
+            assert.equal(d.cred.mode, 'empty'); assert.match(d.cred.hint, /后台服务可能读不到/);
+            // 没有副本只说明没保存:lark-cli 也不在时不能说投递在用它
+            assert.match(AR.feishuDialogModel({ credentialSource: 'keychain', larkCliFound: false, recipientSet: false }).cred.hint, /先运行 npm i -g/);
+            // 还没读到、读失败:不假装已保存
+            assert.equal(AR.feishuDialogModel(null).cred.mode, 'loading');
+            assert.equal(AR.feishuDialogModel({ error: '超时' }).cred.mode, 'empty');
+            assert.match(AR.feishuDialogModel({ error: '超时' }).rcpt.hint, /读不出当前设置/);
+            // 各种组合下摘要、更换、表单、取消谁显示:任何组合都不能什么都不显示,也不能既给「更换」又给表单
+            const saved = { credentialSource: 'env', appIdMasked: 'cli_a1…7f', larkCliFound: true, recipientSet: true, recipientMasked: 'ou_0123…cdef' };
+            const show = (ch, editing) => { const v = AR.feishuDialogModel(ch, editing); return [v.cred.show, v.rcpt.show]; };
+            let [c0, r0] = show(saved, {});
+            assert.deepEqual(c0, { summary: true, edit: true, form: false, cancel: false, clear: true, legacyImport: false });
+            assert.deepEqual(r0, { summary: true, edit: true, form: false, cancel: false });
+            [c0, r0] = show(saved, { cred: true, rcpt: true });
+            assert.deepEqual(c0, { summary: true, edit: false, form: true, cancel: true, clear: true, legacyImport: false });
+            assert.deepEqual(r0, { summary: true, edit: false, form: true, cancel: true });
+            // 副本读不出:摘要与表单同时给(摘要标红说原因),没有可取消的,清除仍可达
+            [c0] = show({ ...saved, appIdMasked: null, credentialUnreadable: true }, {});
+            assert.deepEqual(c0, { summary: true, edit: false, form: true, cancel: false, clear: true, legacyImport: false });
+            // 没保存:只给表单;有旧版凭据时给导入
+            [c0, r0] = show({ credentialSource: 'keychain', larkCliFound: true, legacyCredentialAvailable: true, recipientSet: false }, {});
+            assert.deepEqual(c0, { summary: false, edit: false, form: true, cancel: false, clear: false, legacyImport: true });
+            assert.deepEqual(r0, { summary: false, edit: false, form: true, cancel: false });
+            // 还没读到:只说读取中,不给可能把已保存内容覆盖掉的表单
+            [c0, r0] = show(null, { cred: true, rcpt: true });
+            assert.deepEqual(c0, { summary: true, edit: false, form: false, cancel: false, clear: false, legacyImport: false });
+            assert.deepEqual(r0, { summary: true, edit: false, form: false, cancel: false });
+            // 对话框状态行不让人「在设置里」做事:人已经在设置里了
+            const inDialog = AR.notifyModel(null, { larkCliFound: true, recipientSet: true, recipientMasked: 'x', credentialSource: 'keychain', health: { state: 'blocked', reason: 'keychain_unavailable' } }, {}, 1793640000, true);
+            assert.doesNotMatch(inDialog.dialogWhy, /在「设置…」里/); assert.match(inDialog.dialogWhy, /在下面/);
+            // 诊断:AI Resume 自己的核验与 lark-cli 自检分组;标签说中文、原名进悬停;认不出的照原名
+            const c = AR.checkModel({ botReady: true, credentialSource: 'env', checks: [
+              { name: 'tenant_token', status: 'pass', message: '飞书已发放 tenant_access_token' },
+              { name: 'bot_api', status: 'pass', message: 'ok' },
+              { name: 'cli_version', status: 'pass', message: '1.0.81' },
+              { name: 'cli_update', status: 'warn', message: '1.0.81 → 1.0.98 available' },
+              { name: 'brand_new_check', status: 'skip', message: 'x' },
+            ] });
+            assert.deepEqual(c.own.map(r => r.label), ['换取令牌', '机器人接口']);
+            assert.deepEqual(c.cli.map(r => r.label), ['lark-cli 版本', 'lark-cli 新版本', 'brand_new_check']);
+            assert.equal(c.cli[0].name, 'cli_version');
+            assert.equal(c.cli[1].text, '有新版 1.0.98(当前 1.0.81),在终端运行 npm i -g @larksuite/cli@1.0.98 升级');
+            assert.equal(c.cli[1].led, 'wait'); assert.equal(c.cli[2].led, '');
+            assert.equal(c.summary, '机器人身份就绪 · 凭据来源 AI Resume 机器范围副本');
+            // 有副本时 lark-cli 自检只是参考;没有副本时就绪就由它决定,不能写「仅供参考」
+            assert.match(c.cliTitle, /仅供参考.*不是 Claude/);
+            assert.match(AR.checkModel({ botReady: true, credentialSource: 'keychain', checks: [] }).cliTitle, /决定机器人是否就绪.*不是 Claude/);
+            assert.equal(AR.checkModel({ botReady: false, checks: [] }).summary, '机器人身份未就绪 · 凭据来源 无');
             """);
 
     /// <summary>演示模式下一种请求的应答 payload(JSON 原文),可直接嵌进断言脚本。</summary>
@@ -531,31 +609,32 @@ public sealed class GuiPageContractTests
             const base = { mode: 'shadow', configVersion: 3, reasons: [], issue: '', behind: {}, readings: [], prices: [], decisions: [], counts: {}, coverage: { total: 0 }, avoided: {}, pending: [] };
             // 卡片上任何一句都不出现内部术语、版本串或模式原名(悬停与详情里才有)
             const plain = s => { for (const t of [s.head, s.value, s.note]) assert.doesNotMatch(t, /mod|影子|shadow|enforce|observe|v\d|\d+\.\d+/, t); };
-            // 一行「模式 · 状态」:「试运行」不用解释,悬停里说清只记录、不拦截;正常生效时不出说明行
+            // 一行左边模式、右边状态(带颜色),和「完成通知」各行同一个排法;「试运行」不用解释,悬停里说清只记录、不拦截
             m = AR.budgetModel({ ...base, status: 'effective', freshSessions: 2 }, now);
-            assert.equal(m.side.led, 'ok'); assert.equal(m.side.head, '试运行 · 生效中'); assert.equal(m.side.note, '');
+            assert.equal(m.side.led, 'ok'); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '生效中'); assert.equal(m.side.valueCls, 'ok');
             assert.match(m.side.title, /只记录、不拦截/); assert.match(m.side.title, /活跃会话 2 个/);
-            // 右边的次数带单位;没有判断记录如实说「没有记录」,不说「没派发过」
-            assert.equal(m.side.value, '暂无派发记录'); assert.match(m.side.title, /最近 7 天没有子代理派发记录/); plain(m.side);
+            // 正常生效时说明行(灰色)放判断次数,带单位;没有判断记录如实说「没有记录」,不说「没派发过」
+            assert.equal(m.side.note, '近 7 天没有判断记录'); assert.equal(m.side.noteCls, '');
+            assert.match(m.side.title, /最近 7 天没有子代理派发记录/); plain(m.side);
             // 详情对话框:左边模式、右边状态(带颜色)
             assert.deepEqual(m.dlg, { led: 'ok', head: '试运行', value: '生效中', cls: 'ok' });
             // 只装好、没有会话加载:不能说生效,并说清要新开会话(灰色,不是故障)
             m = AR.budgetModel({ ...base, status: 'waiting', reasons: ['最近 3 分钟没有会话在跑预检'] }, now);
-            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行 · 等新会话'); assert.equal(m.side.value, '');
+            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '等新会话'); assert.equal(m.side.valueCls, 'wait');
             assert.match(m.side.note, /新开的 Claude Code 会话/); assert.equal(m.side.noteCls, ''); plain(m.side);
             // 设置刚更新、心跳还没轮到:「切换中」琥珀灯但不催人(说明行灰色,约 1 分钟内跟上),绝不点绿
             m = AR.budgetModel({ ...base, status: 'switching', behind: { settling: 2 }, reasons: ['2 个会话还没轮到重读刚更新的设置,约 1 分钟内跟上'] }, now);
-            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行 · 切换中'); assert.equal(m.side.value, '');
+            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '切换中');
             assert.match(m.side.note, /约 1 分钟内跟上/); assert.equal(m.side.noteCls, ''); plain(m.side);
             // 跑旧版的会话要重开才换:琥珀说明行直接说做什么;次数与版本串只在悬停里
             const oldMod = ['4 个会话跑的是旧版 mod 0.2.0(已装 0.3.0):会话只在启动时加载 mod,重开这些会话后生效'];
             m = AR.budgetModel({ ...base, status: 'partial', behind: { modMismatch: 4, modAllOlder: true }, reasons: oldMod, counts: { allow: 7 } }, now);
-            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行 · 部分生效'); assert.equal(m.side.value, '');
+            assert.equal(m.side.led, 'wait'); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '部分生效'); assert.equal(m.side.valueCls, 'wait');
             assert.equal(m.side.note, '4 个会话还在用旧版,重开后生效'); assert.equal(m.side.noteCls, 'warn'); plain(m.side);
             assert.match(m.side.title, /mod 0\.2\.0/); assert.match(m.side.title, /最近 7 天判断了 7 次子代理派发,其中 0 次会被拦/);
             // 一个都没跟上是「未跟上」;旧版与没跟上设置是两件事,分开说;认不出是不是更旧时不说「旧版」
             m = AR.budgetModel({ ...base, status: 'stale', behind: { modMismatch: 1, modAllOlder: false, stuck: 2 }, reasons: ['…'] }, now);
-            assert.equal(m.side.head, '试运行 · 未跟上'); assert.equal(m.side.led, 'wait');
+            assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '未跟上'); assert.equal(m.side.led, 'wait');
             assert.equal(m.side.note, '1 个会话版本不同,重开后生效\n2 个会话没跟上新设置,重开试试'); plain(m.side);
             assert.equal(m.statusText, '未跟上');
             // 后端没给分类时不把原因原文(含版本串)搬上卡片
@@ -573,11 +652,16 @@ public sealed class GuiPageContractTests
               notes.push(AR.budgetModel({ ...base, status: st, issue, reasons: ['x'] }, now).side.note);
             }
             for (const st of ['waiting', 'switching']) notes.push(AR.budgetModel({ ...base, status: st }, now).side.note);
+            // 正常生效时的次数短句(近万次判断、截断日志、两种判断模式)同样一行放得下
+            for (const mode of ['shadow', 'enforce']) for (const truncated of [false, true]) {
+              notes.push(AR.budgetModel({ ...base, mode, truncated, status: 'effective', counts: { allow: 9000, deferred: 500, 'would-defer': 499 } }, now).side.note);
+            }
             notes.push(AR.budgetModel({ ...base, mode: 'off', status: 'disabled', issue: 'still-registered' }, now).side.note);
             for (const n of notes) { assert.ok(n, '说明行不该是空的'); assert.ok(width(n) <= 16, n); plain({ head: '', value: '', note: n }); }
             // 未生效标红,说清怎么修;问题码认不出时退回原因原文
             m = AR.budgetModel({ ...base, status: 'broken', issue: 'unregistered', reasons: ['settings.json:未登记'] }, now);
-            assert.equal(m.side.led, 'bad'); assert.equal(m.side.head, '试运行 · 未生效'); assert.equal(m.side.noteCls, 'bad');
+            assert.equal(m.side.led, 'bad'); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '未生效'); assert.equal(m.side.valueCls, 'bad');
+            assert.equal(m.side.noteCls, 'bad');
             assert.match(m.side.note, /重新安装可修复/); assert.match(m.side.title, /settings\.json:未登记/); plain(m.side);
             assert.match(AR.budgetModel({ ...base, status: 'broken', issue: 'policy-blocked', reasons: ['组织策略禁止旁加载 mod'] }, now).side.note, /组织策略禁止加载.*「已关闭」/);
             // 认不出的问题码:卡片退回通用短句,原因原文(可能带 mod、路径)只进悬停与详情
@@ -585,10 +669,11 @@ public sealed class GuiPageContractTests
             assert.equal(m.side.note, '没能生效,原因见「详情与模式…」'); assert.match(m.side.title, /hooks\/register\.ts/);
             // 读不出 settings.json:未核实,不点灯
             m = AR.budgetModel({ ...base, status: 'unverified', issue: 'settings-unreadable', reasons: ['settings.json 读取失败:被占用'] }, now);
-            assert.equal(m.side.led, ''); assert.equal(m.side.head, '试运行 · 未核实'); assert.match(m.side.note, /settings\.json/);
+            assert.equal(m.side.led, ''); assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '未核实'); assert.equal(m.side.valueCls, '');
+            assert.match(m.side.note, /settings\.json/);
             // 认不出的状态一律未核实
             m = AR.budgetModel({ ...base, status: '???' }, now);
-            assert.equal(m.side.head, '试运行 · 未核实'); assert.equal(m.side.led, ''); assert.equal(m.dlg.value, '未核实');
+            assert.equal(m.side.head, '试运行'); assert.equal(m.side.value, '未核实'); assert.equal(m.side.led, ''); assert.equal(m.dlg.value, '未核实');
             // 关闭模式有心跳也不点绿、不写状态与次数;仍登记着时琥珀说明怎么撤
             m = AR.budgetModel({ ...base, mode: 'off', status: 'effective', counts: { allow: 3 } }, now);
             assert.equal(m.side.led, ''); assert.equal(m.side.head, '已关闭'); assert.equal(m.side.value, ''); assert.equal(m.side.note, '');
@@ -605,10 +690,13 @@ public sealed class GuiPageContractTests
             assert.equal(AR.budgetModel({ ...base, status: 'switching', behind: { settling: 1 } }, now).switchedBad, false);
             // 只记用量模式不做判断:没有判断记录不能说成「没派发过」,也不放次数
             m = AR.budgetModel({ ...base, mode: 'observe', status: 'effective', avoided: { shadowWouldAvoid: 2 } }, now);
-            assert.equal(m.side.head, '只记用量 · 生效中'); assert.equal(m.side.value, ''); assert.equal(m.side.note, '');
+            assert.equal(m.side.head, '只记用量'); assert.equal(m.side.value, '生效中'); assert.equal(m.side.note, '');
             assert.doesNotMatch(m.side.title, /派发/); assert.equal(m.avoidedText, '');
             // 日志太多只汇总了一部分时,「最近 7 天」的次数要说明不全
-            assert.match(AR.budgetModel({ ...base, status: 'effective', truncated: true, counts: { allow: 3 } }, now).side.title, /只统计了最近的一部分/);
+            m = AR.budgetModel({ ...base, status: 'effective', truncated: true, counts: { allow: 3 } }, now);
+            assert.match(m.side.title, /只统计了最近的一部分/);
+            // 卡片上的短句也不能再说「7 天」
+            assert.equal(m.side.note, '近期判断 3 次,0 次会拦');
             // mod 自己的报错与日志截断如实带出,不影响状态灯
             m = AR.budgetModel({ ...base, status: 'effective', lastErrors: ['beat: EACCES'], truncated: true, coverage: { total: 0 } }, now);
             assert.equal(m.side.led, 'ok'); assert.match(m.errorsText, /beat: EACCES/); assert.match(m.side.title, /beat: EACCES/);
@@ -626,9 +714,10 @@ public sealed class GuiPageContractTests
             assert.match(m.decisionRows[0].title, /拦截模式下会推迟到/);
             assert.equal(m.decisionRows[2].rule, '同批后缀');
             // 次数 = 判断过的派发;试运行的「会拦」连同拦截期真拦下的一起算,拦截模式只算真拦下的(试运行期的「会拦」当时照常派出去了)
-            assert.equal(m.side.value, '3 次里 2 次会拦'); assert.match(m.side.title, /最近 7 天判断了 3 次子代理派发,其中 2 次会被拦/);
+            assert.equal(m.side.note, '近 7 天判断 3 次,2 次会拦'); assert.match(m.side.title, /最近 7 天判断了 3 次子代理派发,其中 2 次会被拦/);
             m = AR.budgetModel({ ...base, mode: 'enforce', status: 'effective', counts: { allow: 5, deferred: 2, 'would-defer': 3 } }, now);
-            assert.equal(m.side.head, '拦截 · 生效中'); assert.equal(m.side.value, '10 次里拦下 2 次'); assert.match(m.side.title, /最近 7 天判断了 10 次子代理派发,拦下其中 2 次/);
+            assert.equal(m.side.head, '拦截'); assert.equal(m.side.value, '生效中'); assert.equal(m.side.note, '近 7 天判断 10 次,拦下 2 次');
+            assert.match(m.side.title, /最近 7 天判断了 10 次子代理派发,拦下其中 2 次/);
             m = AR.budgetModel({ ...base, status: 'effective', decisions, counts: { allow: 1, 'would-defer': 1, deferred: 1 } }, now);
             // 模式按钮、切换后的页脚提示用同一套叫法
             assert.deepEqual(m.modeButtons.map(b => b.label), ['已关闭', '只记用量', '试运行', '拦截']);

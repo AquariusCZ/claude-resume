@@ -17,6 +17,7 @@ public sealed class ControlPlaneBridgeDemoTests
     [InlineData("notify.channel")]
     [InlineData("notify.check")]
     [InlineData("notify.recipient.detect")]
+    [InlineData("notify.recipient.resolve")]
     [InlineData("app.info")]
     [InlineData("budget.get")]
     [InlineData("budget.setMode")]
@@ -51,7 +52,7 @@ public sealed class ControlPlaneBridgeDemoTests
     }
 
     [Fact]
-    public async Task 截图模式布防状态包含可显示语义()
+    public async Task 截图模式续跑状态包含可显示语义()
     {
         var bridge = new ControlPlaneBridge(demoMode: true);
 

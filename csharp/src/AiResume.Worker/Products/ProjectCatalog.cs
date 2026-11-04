@@ -380,7 +380,7 @@ public sealed class ProjectCatalog
 
     /// <summary>
     /// 上一次发现里这个项目的会话目录(发现它的那份转录所在目录);还没发现过、不在结果里或是手动添加的返回 null。
-    /// 布防绑定的会话与目录里最新的会话可能不是同一个(布防后又 fork 了):调用方按会话 ID 在这个目录里找它自己的转录。
+    /// 开启续跑时绑定的会话与目录里最新的会话可能不是同一个(开启续跑后又 fork 了):调用方按会话 ID 在这个目录里找它自己的转录。
     /// </summary>
     public string? SessionDirectoryOf(string projectPath)
     {
