@@ -253,7 +253,7 @@ AI run terminal 与消息投递分离。结果/进度发送失败不把 `succeed
 ### 16.1 信封、事件与通道
 
 - **RunStore `run_events`**:v1 骨架 `EventEnvelopeV1`(`AiResume.Core/Events`),camelCase JSON,信封版本 `"1"`,兼容字段 `deadlineMs` 恒为 0。`source` 固定为 `worker`,`idempotencyKey` 由 runId 与 seq 以竖线拼接,`payload` 只是状态 wire code;类型只有 `run.started`(queued→starting)、`run.state_changed`、`run.terminal` 三种。写入方是 `TaskOrchestrator` + `RunStore`;Worker 中为它注册的是 `FakeProviderAdapter` / `FakeHealthProbe`,没有生产调用方。生产续跑不写 `runs` / `run_events`,见 `RUN-CONTRACT.md` 文首。
-- **Named Pipe**:`IpcEnvelope`,键为 `envelopeVersion`(只接受 `"1"`)、`type`、`correlationId`、`payload`;帧是 4 字节小端长度前缀 + UTF-8 JSON,单帧上限 1 MiB;命令 `ping`、`start`、`status`、`cancel`、`list-runs`。现役生产调用方有两个,都只用 `ping`:`InstallCommand` 启动 Worker 后的就绪核验(pong 中的 PID 必须等于本次启动的 Worker 进程),以及 GUI 判定 `arm.get.workerRunning` 时的存活核验:有同名进程才以 300 毫秒超时 ping 一次,应答为 true,不应答为 null(「未核实」;布防中引擎判定随之降为 `WorkerUnverified`);进程枚举失败同样为 null;没有同名进程为 false(「未运行」),不发 ping。
+- **Named Pipe**:`IpcEnvelope`,键为 `envelopeVersion`(只接受 `"1"`)、`type`、`correlationId`、`payload`;帧是 4 字节小端长度前缀 + UTF-8 JSON,单帧上限 1 MiB;命令 `ping`、`start`、`status`、`cancel`、`list-runs`。现役生产调用方有两个,都只用 `ping`:`InstallCommand` 启动 Worker 后的就绪核验(pong 中的 PID 必须等于本次启动的 Worker 进程),以及 GUI 判定 `arm.get.workerRunning` 时的存活核验:有同名进程才以 300 毫秒超时 ping 一次,应答为 true,不应答为 null(「未核实」;续跑开启时引擎判定随之降为 `WorkerUnverified`);进程枚举失败同样为 null;没有同名进程为 false(「未运行」),不发 ping。
 - **完成通知队列**:每事件一个 JSON 文件,不套信封,见 16.2。
 - **SQLite `outbox` 表**:`OutboxStore` 按 `idempotency_key` 幂等入队与 ACK,没有生产调用方(只有测试使用)。
 - 第 3 节其余类型(`run.metrics`、`run.recovered`、`process.observed`、`process.closed`、`provider.health_changed`、`outbox.delivery`)没有代码产出;`inbound.*` 与 `project.catalog_changed` 只作历史。GUI 的供应商状态来自零 token 的 `providers.catalog`,不经 `provider.health_changed`。
@@ -295,7 +295,7 @@ AI run terminal 与消息投递分离。结果/进度发送失败不把 `succeed
   - OpenCode 带上游 `event_id` 时:`opencode`、event_id、kind;
   - Claude Code:source、sessionId、turnId、taskId、cwd、transcript 文件修改时间、显式 event_id、timestamp、last_assistant_message、kind,再加 hookEvent、promptId、notificationType、error 与 `message` 哈希;
   - 其它来源:同上去掉最后五项。
-- 续跑提醒:`ai-resume`、type、dedupeKey 以竖线拼接,取 SHA-256 十六进制的前 16 位。dedupeKey 由 `ResumeEngine` / `ClaudeLoginReminder` 按布防周期、项目、中断或运行 ID、登录到期时刻与阈值组成,同一件事无论写几次、Worker 重启几次都得到同一 ID。
+- 续跑提醒:`ai-resume`、type、dedupeKey 以竖线拼接,取 SHA-256 十六进制的前 16 位。dedupeKey 由 `ResumeEngine` / `ClaudeLoginReminder` 按续跑周期、项目、中断或运行 ID、登录到期时刻与阈值组成,同一件事无论写几次、Worker 重启几次都得到同一 ID。
 - 冒烟事件:随机 ID。
 
 钩子准入(被拒即不入队;`AiResume.Hook.exe` 始终以 0 退出,不阻断宿主客户端):

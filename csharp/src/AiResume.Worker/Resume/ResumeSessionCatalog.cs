@@ -50,7 +50,7 @@ public sealed class ResumeSessionCatalog : IProjectSessionInspector
         return paths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).Select(path =>
             found.TryGetValue(path, out ProjectRef? project)
                 ? project
-                : throw new InvalidOperationException($"项目 {Path.GetFileName(path.TrimEnd('\\', '/'))} 没有可核实的 {agent} 会话，无法布防续跑"))
+                : throw new InvalidOperationException($"项目 {Path.GetFileName(path.TrimEnd('\\', '/'))} 没有可核实的 {agent} 会话，无法开启续跑"))
             .ToArray();
     }
 

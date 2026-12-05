@@ -14,7 +14,7 @@ ADR-0002(RunContract)、ADR-0004 的其余约束、ADR-0005 的 B1(Codex 官方�
 
 | # | 现象 | 根因证据 |
 |---|---|---|
-| 1 | 布防后一直不能自动续跑 | (a) Claude 订阅账号指纹由访问令牌派生,令牌约每 8 小时轮换一次,同一账号被判成「供应商已改变」,周期永久停在 provider-changed;生产库里同一账号已有 28 个指纹。(b) scoped 门禁要求**目标模型**有正证据,且整桶聚合:Fable 周额度用尽连带挡住 Opus 项目。(c) 占用检查遍历全部 Selected,任一会话开着就整轮不续;启动前失败(令牌将过期、会话刚被打开)也会锁死整个周期;notready 日志不带原因,事后无法定位 |
+| 1 | 开启续跑后一直不能自动续跑 | (a) Claude 订阅账号指纹由访问令牌派生,令牌约每 8 小时轮换一次,同一账号被判成「供应商已改变」,周期永久停在 provider-changed;生产库里同一账号已有 28 个指纹。(b) scoped 门禁要求**目标模型**有正证据,且整桶聚合:Fable 周额度用尽连带挡住 Opus 项目。(c) 占用检查遍历全部 Selected,任一会话开着就整轮不续;启动前失败(令牌将过期、会话刚被打开)也会锁死整个周期;notready 日志不带原因,事后无法定位 |
 | 2 | 完成通知时灵时不灵,10-14 以来大量失败 | Worker 跑在 S4U 计划任务的会话 0,lark-cli 1.0.81 每次 `--as bot` 都用 **CurrentUser** DPAPI 解自己钥匙串里的 appSecret,会话 0 间歇失败(0x8009000B),占失败的 96%——10-12 修掉的是 AI Resume 自己的 DPAPI,故障点只是移到了 lark-cli。另有三处放大:经 `cmd.exe /c` 调 npm 垫片,多行 `--text` 在换行处截断,`--idempotency-key` 从未送达、消息只到首行;错误信封写在 **stderr**,封装只解析 stdout(测试 mock 形状也猜错了);退避是全局的,一条失败拖慢所有新通知,也没有死信 |
 | 3 | OpenCode 通知自 10-29 起完全失效 | OpenCode 从 1.19.5 升级到 Desktop 2.2.3,2.x 不再加载旧的单文件插件(日志 `failed to load plugin`),而界面仍显示「已启用」——这句话无法被外部证伪 |
 | 4 | Claude 的用量上限中断、登录失效从不通知 | 只订阅了 `Stop`;回合因 API 错误结束时 Claude Code 发的是 `StopFailure`(2.1.78+),Stop 不触发。`Notification` matcher 缺 `quota_auto_resume_stale/disabled`;钩子写成 shell 字符串,Claude Code 回退 PowerShell 时 ParserError(本机复现) |
@@ -57,8 +57,8 @@ ADR-0002(RunContract)、ADR-0004 的其余约束、ADR-0005 的 B1(Codex 官方�
 - `ProjectRef` 增加 `ModelId` / `ModelName` / `ModelSource`(`session` 跟随该会话最近实际用的模型,`user` 手选;空 = 旧配置,沿用 `ResumeTarget.ModelId`)。
   `ResumeTarget.EffectiveModel(project, target)` 给出每个项目的有效模型,`ResumeTarget.Identity` 按 (路径, 会话 UUID, 有效模型) 序列化。
   **项目 A、B 共用模型 A 就是两个项目各自把有效模型设为 A**;共用同一模型的项目共享同一份额度观测、排队串行,每个启动前都重新核验。
-- 布防:`arm.set` 带 `projectModels`;`ResumeBindingService.ChooseModel` 逐项目按「手选 > 会话最近模型 > 目标默认」从供应商**实时目录**选模型,
-  会话正开着或会话模型不在目录时给 warnings 但不阻止布防。`arm.preview` 只读本地会话事实(不调用绑定、不发网络请求)。
+- 开启续跑:`arm.set` 带 `projectModels`;`ResumeBindingService.ChooseModel` 逐项目按「手选 > 会话最近模型 > 目标默认」从供应商**实时目录**选模型,
+  会话正开着或会话模型不在目录时给 warnings 但不阻止开启续跑。`arm.preview` 只读本地会话事实(不调用绑定、不发网络请求)。
 - 每个项目四个维度(`ProjectAdmission`),任何「未知」只导致等待:
   - **义务**:会话转录尾部(最近一条真实应答或限流记录;限流以外的合成错误记录跳过)是否是用量上限中断(rate_limit 记录,含 limitType、resetsAt、中断 uuid);
     中断之后同目录新开的会话(首条记录晚于中断,或文件在中断后才创建——分叉续写)有了真实应答 → superseded(用户已换会话接着干,不再自动续旧会话,
@@ -148,9 +148,9 @@ ADR-0002(RunContract)、ADR-0004 的其余约束、ADR-0005 的 B1(Codex 官方�
 
 ## 4. 迁移与兼容
 
-- 旧 `config.json` 的 `CcConnectAgent` 字段被忽略;`ProjectRef` 新字段缺省为空 = 沿用 `ResumeTarget.ModelId`。但 v2.1 对 Claude 订阅的布防**不能**沿用:
-  它的 `ProviderIdentity` 由当时的令牌指纹派生,与 v2.2 的账号指纹对不上,被打断的项目会显示「账号已变化 · 重新布防」——升级后需要解除并重新布防一次
-  (重新布防同时固定逐项目模型)。Codex 官方目标的身份由 AccountId 派生,不受影响。
+- 旧 `config.json` 的 `CcConnectAgent` 字段被忽略;`ProjectRef` 新字段缺省为空 = 沿用 `ResumeTarget.ModelId`。但 v2.1 对 Claude 订阅的开启续跑**不能**沿用:
+  它的 `ProviderIdentity` 由当时的令牌指纹派生,与 v2.2 的账号指纹对不上,被打断的项目会显示「账号已变化 · 重新开启」——升级后需要停止并重新开启续跑一次
+  (重新开启续跑同时固定逐项目模型)。Codex 官方目标的身份由 AccountId 派生,不受影响。
 - `CheckerState` 新增 `ProjectNotes`、`ConsumedInterruptions`,旧状态缺省为空;周期级字段全部保留。
 - 旧 `feishu-platform.bin`(v2.1「飞书接入」,CurrentUser DPAPI)只用于在「飞书通知设置」里一键导入并核验,导入后原文件保留由用户决定。
 - 旧 OpenCode 单文件插件在启用时迁移为目录插件并留 `.bak`;旧 Claude shell form 钩子由 `install` 对账时认领并改写为 exec form。

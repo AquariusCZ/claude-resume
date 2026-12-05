@@ -165,7 +165,7 @@ public static class StorageDatabase
     }
 
     /// <summary>
-    /// v3:product_state 表(S5-C 布防周期状态单行存储)。幂等由 schema_version 保证。
+    /// v3:product_state 表(S5-C 续跑周期状态单行存储)。幂等由 schema_version 保证。
     /// </summary>
     private static void ApplyV3(SqliteConnection connection, SqliteTransaction tx)
     {

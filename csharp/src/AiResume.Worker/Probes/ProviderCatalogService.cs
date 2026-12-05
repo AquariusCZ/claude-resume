@@ -38,7 +38,7 @@ public sealed record ProviderObservation(
             ? "账号窗口与模型可用性来自 ChatGPT 官方接口；账号未限额且目标模型可用时自动续跑"
             : Agent == "opencode"
                 ? "OpenCode 使用的 DeepSeek 账户余额，只展示，不参与续跑"
-                : "布防时按项目固定模型 ID，下次布防重新选择",
+                : "开启续跑时按项目固定模型 ID，下次开启重新选择",
     };
 }
 
@@ -70,7 +70,7 @@ public sealed class ProviderCatalogService
 
     /// <summary>
     /// 全部供应商行。<paramref name="reuseQuotaWithin"/> 给出时，Claude 订阅行复用这么新的额度读数(先等在途的那次刷新完成):
-    /// 控制面同一轮刷新里 quota.get 刚拿过实时读数，再对 usage 端点强制请求一次只会多吃 429。续跑与布防不传，照旧取实时读数。
+    /// 控制面同一轮刷新里 quota.get 刚拿过实时读数，再对 usage 端点强制请求一次只会多吃 429。续跑与开启续跑不传，照旧取实时读数。
     /// </summary>
     public async Task<IReadOnlyList<ProviderObservation>> ReadAsync(CancellationToken ct, TimeSpan? reuseQuotaWithin = null)
     {
@@ -97,7 +97,7 @@ public sealed class ProviderCatalogService
     public async Task<ResumeTarget> BindAsync(string providerId, string modelId, CancellationToken ct) =>
         (await BindWithCatalogAsync(providerId, modelId, ct).ConfigureAwait(false)).Target;
 
-    /// <summary>布防：固定供应商、账号与默认模型，同时交回本次已核实的实时目录供逐项目选模型。</summary>
+    /// <summary>开启续跑：固定供应商、账号与默认模型，同时交回本次已核实的实时目录供逐项目选模型。</summary>
     public async Task<(ResumeTarget Target, ProviderModelCatalog Catalog)> BindWithCatalogAsync(
         string providerId, string modelId, CancellationToken ct)
     {
@@ -106,7 +106,7 @@ public sealed class ProviderCatalogService
         if (connection.Agent is not ("claudecode" or "codex"))
             throw new InvalidOperationException(connection.Name + " 只显示余额，不是续跑目标");
         if (connection.Identity.Length == 0)
-            throw new InvalidOperationException(connection.Credentials.Problem ?? "账号身份未核实，暂不能布防");
+            throw new InvalidOperationException(connection.Credentials.Problem ?? "账号身份未核实，暂不能开启续跑");
         ProviderObservation observation = await ObserveAsync(connection, ct).ConfigureAwait(false);
         ProviderModel? model = observation.Catalog.Models.SingleOrDefault(m => m.Id == modelId);
         // 目录没读出来多半是凭据问题(需 /login、令牌待续期):把真实原因带给用户，「刷新后重试」解决不了它。
@@ -128,7 +128,7 @@ public sealed class ProviderCatalogService
     /// <summary>
     /// 一次供应商观测，逐个模型给出额度结论。同一账号的多个项目共用这一份实时证据，不为每个项目重复请求。
     /// 原因码区分：账号身份未核实(identity-unverified)与凭据暂不可用(credentials-unavailable,如令牌过期)
-    /// 都只是等待;只有身份确实变了才是 provider-changed(需重新布防)。
+    /// 都只是等待;只有身份确实变了才是 provider-changed(需重新开启续跑)。
     /// </summary>
     public async Task<IReadOnlyDictionary<string, ClaudeProbeResult>> CheckModelsAsync(
         ResumeTarget target, IReadOnlyCollection<string> models, CancellationToken ct)
@@ -289,7 +289,7 @@ public sealed class ProviderCatalogService
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { snapshot = UsageSnapshot.Unavailable("ChatGPT", DateTimeOffset.UtcNow, DescribeMetadataFailure(ex, "订阅窗口")); }
             // 行级 limited 只看账号级证据;某个没在用的模型不可用不该把整行标成限额,
-            // 目标模型的可用性由 EvaluateChatGpt 在布防目标上单独判断。
+            // 目标模型的可用性由 EvaluateChatGpt 在续跑目标上单独判断。
             return new(connection.Id, connection.Name, connection.Agent, connection.Kind, connection.Identity,
                 catalog, null, null, snapshot.HasData,
                 snapshot.Buckets.Any(b => b.LimitReached || b.UnattributedLimitReached),
@@ -313,7 +313,7 @@ public sealed class ProviderCatalogService
         {
             string body = await GetAsync(url, connection, ct).ConfigureAwait(false);
             ProviderModelCatalog catalog = ProviderModels.Parse(body);
-            if (!catalog.Verified && catalog.Problem != "供应商目录尚有后续分页，暂不能布防") return catalog;
+            if (!catalog.Verified && catalog.Problem != ProviderModels.MorePagesProblem) return catalog;
             models.AddRange(catalog.Models);
             if (models.Count > ProviderModels.MaxModels) return ProviderModelCatalog.Unavailable("供应商目录超过模型数量限制");
             if (catalog.Verified) return catalog with { Models = models.DistinctBy(m => m.Id, StringComparer.Ordinal).ToArray() };

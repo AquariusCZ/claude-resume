@@ -1,6 +1,6 @@
 # 完成通知协议、实现与验证手册
 
-最后验证：2026-08-20（Windows 11，AI Resume v2）；2026-10-12 v2.1 把 Codex 通知改为 hooks、收件人明文化；2026-10-30 v2.2 按 ADR-0006 重写 Claude Code 钩子（exec form，新增 `StopFailure`）、OpenCode 插件（v2 目录形态）与飞书投递链路（直接启动 `lark-cli.exe`、机器范围凭据副本、分级退避与熔断、死信、`notify check` / `notify test`）。v2.2 的离线回归结论见 ADR-0006 §6；真机验收步骤与仍待真机验证的事项见 §6。同日交叉审查后补齐：通知意图三态（`notifyIntentRecorded`）、超过 24 小时的事件不再补发、“结果不明”的重发 55 分钟封顶、永久失败跨轮升级、“可送达”还要求最近一次尝试成功且之后没改过设置。2026-11-02：会话没落盘的 Claude Code 事件不发；用量上限中断每个会话每个限额周期只提醒一次、同时被打断的会话合成一条，文案按投递那一刻的布防快照说清会不会自动续跑、何时重置；第二行加会话名，桌面端临时工作区改用会话名（§5.3 第 6、7 步，§5.7）；界面、CLI 与飞书文案改用“中文 + 业界原词”（hook、测试通知、未送达、后台服务……，§5.9）。同日按 ADR-0007 修正机器人凭据副本：lark-cli 的 env 来源只收现成令牌，副本改为由 AI Resume 自己换 tenant_access_token 后只注入 App ID + 令牌，保存与诊断改为“真实换令牌 + 一次只读机器人接口调用”（§5.5、§5.8）。
+最后验证：2026-08-20（Windows 11，AI Resume v2）；2026-10-12 v2.1 把 Codex 通知改为 hooks、收件人明文化；2026-10-30 v2.2 按 ADR-0006 重写 Claude Code 钩子（exec form，新增 `StopFailure`）、OpenCode 插件（v2 目录形态）与飞书投递链路（直接启动 `lark-cli.exe`、机器范围凭据副本、分级退避与熔断、死信、`notify check` / `notify test`）。v2.2 的离线回归结论见 ADR-0006 §6；真机验收步骤与仍待真机验证的事项见 §6。同日交叉审查后补齐：通知意图三态（`notifyIntentRecorded`）、超过 24 小时的事件不再补发、“结果不明”的重发 55 分钟封顶、永久失败跨轮升级、“可送达”还要求最近一次尝试成功且之后没改过设置。2026-11-02：会话没落盘的 Claude Code 事件不发；用量上限中断每个会话每个限额周期只提醒一次、同时被打断的会话合成一条，文案按投递那一刻的自动续跑快照说清会不会自动续跑、何时重置；第二行加会话名，桌面端临时工作区改用会话名（§5.3 第 6、7 步，§5.7）；界面、CLI 与飞书文案改用“中文 + 业界原词”（hook、测试通知、未送达、后台服务……，§5.9）。同日按 ADR-0007 修正机器人凭据副本：lark-cli 的 env 来源只收现成令牌，副本改为由 AI Resume 自己换 tenant_access_token 后只注入 App ID + 令牌，保存与诊断改为“真实换令牌 + 一次只读机器人接口调用”（§5.5、§5.8）。
 
 本文是完成通知的现役真身。v2.2 起飞书在 AI Resume 里只剩这一种用途：任务完成、停下来等你、因错误中断、续跑有进展或 Claude Code 登录将到期时，经官方 `lark-cli` 以机器人身份私信一个收件人。v2.1 及之前由 cc-connect 承载的飞书聊天、会话与授权名单已于 2026-10-30 随 ADR-0006 退役，本文只在标明“历史”的地方提及。决策依据：ADR-0005 C1（Codex hooks，仍有效）与 ADR-0006 §2.E（其余部分）。
 
@@ -49,7 +49,7 @@ AiResume.Worker NotificationWorker --> CompletionNotifier --> LarkCliNotificatio
 - Qoder 的命令 Hook 同样从 stdin 接收 JSON，`Stop` 是 agent 完成响应的边界：[Qoder hooks](https://docs.qoder.com/extensions/hooks)、[Qoder CLI hooks](https://docs.qoder.com/cli/hooks)。
 - OpenCode：本机 2026-10-29 从 1.19.5 升到 Desktop 2.x（当前 opencode-cli 2.2.3）。2.x 要求插件默认导出带 `id` 与 `setup`（或 `effect`）的对象，v1 写法不再运行（日志 `failed to load plugin … Plugin must export a default definition with an id and an effect or setup function`），AI Resume 的 1.x 单文件插件从那天起一次都没被加载，OpenCode 通知全部失效。v2 事件经 `ctx.event.subscribe` 订阅，载荷在 `data` 里；`session.idle` 在 2.2.3 已标 deprecated、服务端不再发布；OpenCode 自己的 TUI/Desktop 通知判据是：完成 = `session.execution.succeeded` 且没有仍在运行的直接子会话，等你 = `permission.asked`（含子会话）与 `form.created`。插件按 `plugins/` 目录自动发现，OpenCode 监视插件源文件并热重载；加载结果写在 `~/.local/share/opencode/log/opencode.log`。依据是 OpenCode v2.2.3 源码与其仓库内的 v2 插件文档；opencode.ai 上的 plugins/config 页面描述的是 1.x 写法（`plugin` 键、`$`、`session.idle`），不适用于 2.x。
 - Cline 使用本机已安装扩展的 `TaskComplete.ps1` 契约；wrapper 必须保留用户原脚本的输入、输出和取消语义。
-- lark-cli 1.0.81：环境变量凭据来源（`LARKSUITE_CLI_APP_ID` + `LARKSUITE_CLI_TENANT_ACCESS_TOKEN`，及 `LARKSUITE_CLI_BRAND`、`LARKSUITE_CLI_STRICT_MODE`）优先于钥匙串，但**只接受现成令牌**：只给 `LARKSUITE_CLI_APP_SECRET` 时它不去换令牌，必报 `no tat available from credential source "env"`（2026-11-02 用假值实验查证，ADR-0007；v2.2 当初“dry-run 证实”不成立，dry-run 不换令牌）。成功信封写 stdout，错误信封写 **stderr**（`type`、`subtype`、`code`、`message`、`log_id`、`retryable`、`retry_after_seconds`）；退出码 validation=2、authentication/authorization/config=3、network=4、api=1、policy=6、internal=5、confirmation=10：[ERROR_CONTRACT](https://github.com/larksuite/cli/blob/v1.0.81/errs/ERROR_CONTRACT.md)。`--idempotency-key` 映射为发消息请求体的 `uuid`；`doctor` 在线核对 bot 身份；`auth list --json` 列出已登录用户；npm 安装形态是 `lark-cli.cmd` 垫片加 `node_modules/@larksuite/cli/bin/lark-cli.exe`。1.0.90 起新增钥匙串缓存的 tenant access token，升级 lark-cli 前须复核注入令牌时投递是否重新依赖 DPAPI。
+- lark-cli(1.0.81 录制,已对 1.0.98 源码核对)：环境变量凭据来源（`LARKSUITE_CLI_APP_ID` + `LARKSUITE_CLI_TENANT_ACCESS_TOKEN`，及 `LARKSUITE_CLI_BRAND`、`LARKSUITE_CLI_STRICT_MODE`）优先于钥匙串，但**只接受现成令牌**：只给 `LARKSUITE_CLI_APP_SECRET` 时它不去换令牌，必报 `no tat available from credential source "env"`（2026-11-02 用假值实验查证，ADR-0007；v2.2 当初“dry-run 证实”不成立，dry-run 不换令牌）。成功信封写 stdout，错误信封写 **stderr**（`type`、`subtype`、`code`、`message`、`log_id`、`retryable`、`retry_after_seconds`）；退出码 validation=2、authentication/authorization/config=3、network=4、api=1、policy=6、internal=5、confirmation=10：[ERROR_CONTRACT](https://github.com/larksuite/cli/blob/v1.0.81/errs/ERROR_CONTRACT.md)。`--idempotency-key` 映射为发消息请求体的 `uuid`；`doctor` 在线核对 bot 身份；`auth list --json` 列出已登录用户；npm 安装形态是 `lark-cli.cmd` 垫片加 `node_modules/@larksuite/cli/bin/lark-cli.exe`。1.0.90 起新增钥匙串缓存的 tenant access token，升级 lark-cli 前须复核注入令牌时投递是否重新依赖 DPAPI。
 - 飞书发消息接口：同一 uuid 一小时内至多成功发送一条，最长 50 字符；发给同一用户 5 QPS；230020 / 99991400 为频控：[发送消息](https://open.feishu.cn/document/server-docs/im-v1/message/create)。
 - 官方替代只能部分覆盖：Claude Code Remote Control 的手机推送默认关闭，只覆盖已连接的 Claude Code 会话，完成推送由模型自行决定，覆盖不到 `StopFailure`、OpenCode 和未连接的会话，所以确定性的飞书通知仍需保留。会话连着 Remote Control 时 Hook 记 `bridged`，文案加“· 远程已连接”；两条通道可能对同一件事各提醒一次。
 
@@ -128,7 +128,7 @@ Hook 与 Worker 共用状态根 `%LOCALAPPDATA%\AI Resume\state\`（`AIRESUME_SH
 | `completion-notify-state.json` | Worker | 单条退避状态：尝试次数、首次与下次尝试时间、首次“结果不明”的时间、最近的类别/错误码/log_id；跨重启保留，事件文件不在了就剪掉 |
 | `completion-notify-sessions.json` | Worker | 每个 Claude Code 会话最近一次**已送达**的完成事件时间，保留 2 天；更早的 `backgroundBusy` 完成据此作废（§5.3） |
 | `completion-notify-limits.json` | Worker | 已提醒过的「限额周期 + 会话」（周期为 `rate_limit\|<配置根指纹>\|<rateLimitType>\|<resetsAt>` 或 `session\|<会话 ID>`，后接 `#<会话 ID>`）与失效时间：按重置时间的到重置后再 1 小时，按会话的从中断起 5 小时，过期即剪；同一会话同一周期之后的中断据此丢弃（§5.3 第 7 步） |
-| `completion-notify-health.json` | Worker 单写，GUI 与 CLI 只读 | 通道健康：`state`（`healthy` / `blocked` / `unknown`）、`reason`、熔断起止时间、连续通道失败次数、熔断指纹、`lastSuccessUtc`、`lastAttemptUtc`、`lastAttemptOk`（最近一次真实尝试成没成，条目级失败也置 false）、`successFingerprint`（最近一次成功时的设置指纹）、跨轮永久失败记账（`permanentClass` / `permanentSinceUtc` / `permanentEventId`）、最近错误的类别/错误码/log_id、`backlog`、`dead`、`credentialSource`、`updatedAtUtc` |
+| `completion-notify-health.json` | Worker 单写，GUI 与 CLI 只读 | 通道健康：`state`（`healthy` / `blocked` / `unknown`）、`reason`、熔断起止时间、连续通道失败次数、熔断指纹、`lastSuccessUtc`、`lastAttemptUtc`、`lastAttemptOk`（最近一次真实尝试成没成，条目级失败也置 false）、`successFingerprint`（最近一次成功时的设置指纹）、跨轮永久失败记账（`permanentClass` / `permanentSinceUtc` / `permanentEventId`）、最近错误的类别/错误码/log_id、`backlog`（队列里还没发出去的全部条目，含设计内的等待）、`overdue`（其中真的卡住的：事件发生 2 分钟以上还没送出，且不在稳定期、限额合并或后台任务未完的等待里；读不出的事件不知道等了多久，也算）、`dead`、`credentialSource`、`updatedAtUtc` |
 | `secrets\feishu-bot.bin` | GUI「飞书通知设置」 | 机器人凭据，LocalMachine DPAPI（§5.5） |
 | `config.json` 的 `notifyRecipientOpenId`、`notifySources`、`notifyIntentRecorded` | GUI、`notify enable/disable`、`install` | 收件人与通知源意图（以及意图是否记录过）；Worker 只读，据意图丢弃已关掉的源（§5.3） |
 | `logs\worker-yyyyMMdd.log` | Worker | 结构化日志（§5.8） |
@@ -158,7 +158,7 @@ Hook 与 Worker 共用状态根 `%LOCALAPPDATA%\AI Resume\state\`（`AIRESUME_SH
 3. 七天内已送达过的 → 删除文件（`Duplicate`）。
 4. 事件来源不在 `ProductConfig.NotifySources` 意图里（用户在界面或用 `notify disable` 关掉了它，残留链路却仍在写事件，例如 Codex `config.toml` 里按 ADR-0005 只提示不改写的旧版 `notify` 链）→ 不发，直接删除（`Suppressed`，`source_disabled`）。来源名与意图名只差大小写（`claudecode` 对 `ClaudeCode`）；`ai-resume` 事件总是放行。意图分三态：从未记录过（`notifyIntentRecorded=false` 且列表为空，即更早的旧配置）→ 不过滤；记录过 → 只放行列表里的来源，**哪怕列表为空**（用户把通知源全关了，残留链路的事件同样丢弃）。GUI 开关、`notify enable/disable`、`install` 与 `uninstall` 写意图时都会置 `notifyIntentRecorded=true`。
 5. 事件发生（`atUtc`）超过 24 小时还没送出去（一直缺收件人、通道长期熔断、Worker 停了很久……）→ 不再补发，移入 `dead\`（类别 `stale`）。文案只有 HH:mm，恢复后一次冲刷一串昨天的“已完成”看起来像刚发生，只会误导。
-6. 会话没落盘的 Claude Code 事件（`source=claudecode`、非冒烟、带 `transcriptPath`，完成、中断、等你都一样）：转录文件不存在 → 入队不满 20 秒先等（转录是异步写的），满了直接删除（`Suppressed`，`session_not_persisted`）。没有转录的会话谁都打不开、续不了（AI Resume 续跑与 `claude --resume` 都要转录），只可能是程序拉起的一次性调用。“不存在”只在路径形如 `<配置根>\projects\<目录>\<会话>.jsonl`、`projects` 目录本身可读、列目录确实没有这个文件时成立；路径形状陌生、目录读不了（映射盘、权限）、或升级前的旧事件没带路径，一律按判断不了照常发送，绝不因此吞掉真会话的通知。实证（2026-10-31 至 11-02）：第三方用量监视器（CodeZeno ClaudeCodeUsageMonitor，WinGet 安装）常驻在 `Documents\Default Project`，访问令牌过期（约 8 小时）时以 `--no-session-persistence` 拉起 `claude` 刷新令牌；它读同一份 `~/.claude/settings.json`，周额度用完的两天里每次都触发 `StopFailure(rate_limit)`，飞书收到一串“Default Project 因用量上限中断…会按布防自动续跑”（当时根本没布防），额度恢复后又是“Default Project 已完成”。监视器的事件照样带着 `transcriptPath`：Claude Code 2.1.300 构造 hook 负载时写的是按会话 ID 推出的路径，只有无盘的云端会话（`diskless`）才给空串，`--no-session-persistence` 关掉的只是写盘（本机二进制只读核实），所以这一步拦得住它。
+6. 会话没落盘的 Claude Code 事件（`source=claudecode`、非冒烟、带 `transcriptPath`，完成、中断、等你都一样）：转录文件不存在 → 入队不满 20 秒先等（转录是异步写的），满了直接删除（`Suppressed`，`session_not_persisted`）。没有转录的会话谁都打不开、续不了（AI Resume 续跑与 `claude --resume` 都要转录），只可能是程序拉起的一次性调用。“不存在”只在路径形如 `<配置根>\projects\<目录>\<会话>.jsonl`、`projects` 目录本身可读、列目录确实没有这个文件时成立；路径形状陌生、目录读不了（映射盘、权限）、或升级前的旧事件没带路径，一律按判断不了照常发送，绝不因此吞掉真会话的通知。实证（2026-10-31 至 11-02）：第三方用量监视器（CodeZeno ClaudeCodeUsageMonitor，WinGet 安装）常驻在 `Documents\Default Project`，访问令牌过期（约 8 小时）时以 `--no-session-persistence` 拉起 `claude` 刷新令牌；它读同一份 `~/.claude/settings.json`，周额度用完的两天里每次都触发 `StopFailure(rate_limit)`，飞书收到一串“Default Project 因用量上限中断…会按布防自动续跑”（当时根本没开启续跑），额度恢复后又是“Default Project 已完成”。监视器的事件照样带着 `transcriptPath`：Claude Code 2.1.300 构造 hook 负载时写的是按会话 ID 推出的路径，只有无盘的云端会话（`diskless`）才给空串，`--no-session-persistence` 关掉的只是写盘（本机二进制只读核实），所以这一步拦得住它。
 7. 用量上限中断**每个会话每个限额周期只提醒一次**，同一周期里同时待发的会话合成一条。中断事件是 Claude Code 的 `StopFailure`（`error=rate_limit`）与 `Notification` 的 `quota_auto_resume_disabled`（原生自动继续放弃：设置关了、重置超过 24 小时——周额度必中——、续写被拦或反复撞限后放弃），两者是同一次中断的两面，合成同一个会话。
    - 入队不满 20 秒先不判（`Deferred`，`settling`）：新的限流记录可能还没写进转录，这时读到的是上一次中断，会被误判成“已提醒过”。还有没满 20 秒的中断时，已经攒好的组也先等它，最早一条满 2 分钟就不再等。
    - 周期键取该会话转录尾部合成限流记录里服务端给的 `quotaLimits.rateLimitType + resetsAt`，再加上配置根的短指纹（两个 `CLAUDE_CONFIG_DIR` 的账号可能恰好同一时刻重置）；事件发生时这份重置时刻已经过了，说明转录尾部是更早那次中断（这次没写新记录），不采信；读不到时退回 `session|<会话 ID>`。
@@ -171,7 +171,7 @@ Hook 与 Worker 共用状态根 `%LOCALAPPDATA%\AI Resume\state\`（`AIRESUME_SH
 11. 通道熔断中，或这一条还在单条退避期 → 本轮不碰（§5.6）。这一条第一次“结果不明”已超过 55 分钟 → 不再重发，移入 `dead\`（`outcome_unknown`，§5.6）。
 12. 其余逐条发送，两次发送之间间隔 300 毫秒（飞书对同一用户 5 QPS）。这一轮开头就把事件读进了内存，所以每一条发送前再确认事件文件还在，并在发送期间以允许读、不允许删的方式占住它：撤回测试通知与发送由此互斥，文件已不在的记 `Suppressed`（`withdrawn`）不再发；正在发的那一条撤不回，撤回方拿到 `withdrawn=false`。送达一条就落盘一次已送达表，积压冲刷持续几分钟时测试结局也能及时看到。
 
-第 3 到 7 步在主循环之前单独过一轮：先剔除一定不发的，再给中断分组，所以限额组里不会混进已送达、来源已关、过期或没落盘的事件。第 6、7 步与文案要核对的外部事实（转录在不在、限额周期、会话名、布防快照）由 `INotifyFacts` 提供；生产实现 `NotifyFacts` 只读 Claude Code 公开落盘的转录尾部与 `sessions\<pid>.json` 登记，以及 AI Resume 自己的 `config.json` 与 `runs.db`（已布防却没有状态库时不去打开，免得 SQLite 就地建一个空库）。任何一项读不出都按“不知道”处理：不过滤、按会话记账、续跑句写“未核实”，绝不让一条通知因此卡住整轮。
+第 3 到 7 步在主循环之前单独过一轮：先剔除一定不发的，再给中断分组，所以限额组里不会混进已送达、来源已关、过期或没落盘的事件。第 6、7 步与文案要核对的外部事实（转录在不在、限额周期、会话名、自动续跑快照）由 `INotifyFacts` 提供；生产实现 `NotifyFacts` 只读 Claude Code 公开落盘的转录尾部与 `sessions\<pid>.json` 登记，以及 AI Resume 自己的 `config.json` 与 `runs.db`（已开启续跑却没有状态库时不去打开，免得 SQLite 就地建一个空库）。任何一项读不出都按“不知道”处理：不过滤、按会话记账、续跑句写“未核实”，绝不让一条通知因此卡住整轮。
 
 死信移动本身失败（文件被占用等）时保留这一条的退避状态，15 分钟后再试，不会每 15 秒原样重发。
 
@@ -214,7 +214,7 @@ lark-cli.exe im +messages-send --as bot --user-id <open_id> --text <文案> --id
 
 ### 5.6 失败分类、退避、熔断与死信
 
-`NotifyClassifier` 按 lark-cli 1.0.81 的错误契约（退出码、`type` / `subtype`、飞书错误码）给每次失败定类别与作用域：
+`NotifyClassifier` 按 lark-cli 的错误契约（1.0.81 录制，已对 1.0.98 源码核对；1.0.95 起钥匙串失败报 `internal/storage`，两种形状都认；退出码、`type` / `subtype`、飞书错误码）给每次失败定类别与作用域：
 
 | 类别 | 判据 | 作用域 | 退避 |
 |---|---|---|---|
@@ -248,24 +248,24 @@ lark-cli.exe im +messages-send --as bot --user-id <open_id> --text <文案> --id
 | 等你（decision） | `⏳ <项目> ` 加：`等你授权`（permission_prompt）、`协作 agent 等你授权`（worker_permission_prompt）、`等你确认`（elicitation_dialog、elicitation_url_dialog）、`等你输入`（agent_needs_input）、`额度已恢复,按回车即可继续`（quota_auto_resume_stale，Claude Code 原文 press enter to continue）、`运行失败,等你处理`（OpenCode 的 execution_failed）；`quota_auto_resume_disabled` 并入下一行的用量上限通知；认不出的类型说 `等你决定`，绝不编一个更具体的说法 |
 | 用量上限中断（`rate_limit` 与 `quota_auto_resume_disabled`，按限额周期合成，§5.3 第 7 步） | 四行。`⏸️ <项目> 被用量上限打断`（多个会话：`⏸️ N 个会话被用量上限打断:a、b、c`，超过 3 个加“ 等”；转录里没有服务端给的额度窗口时只说“被限额打断”，那也可能是 API 的速率限制）；第二行同上（多个会话时模型都相同才写，不写会话名）；第三行 `<窗口>已用完,预计 <时间> 重置`，窗口按 `rateLimitType`：five_hour → 5 小时额度、seven_day → 周额度、seven_day_opus / seven_day_sonnet → Opus / Sonnet 周额度，其余“用量额度”，时间当天只写 HH:mm、次日“明天 HH:mm”、更远 M/d HH:mm，已过重置时刻写“已在 <时间> 重置”，读不到写“是哪个额度、何时恢复未核实”；第四行续跑句见下表 |
 | 中断（failure，rate_limit 以外，按 `error`） | `⚠️ <项目> 因登录失效中断`（authentication_failed；在终端运行 claude 并执行 /login）、`因账单问题中断`、`因账号受限中断`（oauth_org_not_allowed、account_on_hold）、`因服务端错误中断`（server_error、overloaded、api_error），其余为 `⚠️ <项目> 运行中断` |
-| 续跑与登录（resume，§5.2） | `⏳ <项目> 额度已恢复,会话仍开在客户端`、`▶️ <项目> 已开始自动续跑`、`✅ <项目> 自动续跑完成`、`⚠️ <项目> 自动续跑未确认完成(<结果>)`（结果用界面队列行同一套说法，如“撞限前已有操作”“进程异常退出”，不露原始状态码；建议“打开会话检查结果;这一轮不会再自动续跑,检查后解除并重新布防”）、续跑中因解除或重新布防被停下的 `⏹️ <项目> 自动续跑已中止`（打开会话检查结果;需要时重新布防）、`⚠️ <项目> 一直没能开始自动续跑(找不到 Claude Code 或项目目录 / 执行条件未核实)`（打开控制面查看这一行的原因，修好后会自动重试）；读不到额度时按原因：`⚠️ Claude 访问令牌已过期,AI Resume 暂时读不到额度`（打开一次 Claude Code 或保持手机远程连接即可自动续期）、`⚠️ Claude Code 登录已失效,AI Resume 读不到额度`（在终端运行 claude 并执行 /login）、`⚠️ Claude Code 把登录挪进了 Windows 凭据管理器`（AI Resume 读不到它，自动续跑会一直等待）、`⚠️ Claude 账号身份未核实,自动续跑在等待`（打开一次 Claude Code 让它写入账号信息）、其余 `⚠️ Claude 登录状态未核实,AI Resume 读不到额度`；`⚠️ <项目> 的 Claude 账号与布防时不同`（换了账号，或刚从 v2.1 升级：确认账号后解除并重新布防）、`⚠️ Claude Code 登录即将到期(<MM-dd HH:mm> 到期)`、`⚠️ Claude Code 登录已过期`（后两者都提示在终端运行 claude 并执行 /login） |
+| 续跑与登录（resume，§5.2） | `⏳ <项目> 额度已恢复,会话仍开在客户端`、`▶️ <项目> 已开始自动续跑`、`✅ <项目> 自动续跑完成`、`⚠️ <项目> 自动续跑未确认完成(<结果>)`（结果用界面队列行同一套说法，如“撞限前已有操作”“进程异常退出”，不露原始状态码；建议“打开会话检查结果;这一轮不会再自动续跑,检查后停止并重新开启续跑”）、续跑中因解除或重新开启续跑被停下的 `⏹️ <项目> 自动续跑已中止`（打开会话检查结果;需要时重新开启续跑）、`⚠️ <项目> 一直没能开始自动续跑(找不到 Claude Code 或项目目录 / 执行条件未核实)`（打开控制面查看这一行的原因，修好后会自动重试）；读不到额度时按原因：`⚠️ Claude 访问令牌已过期,AI Resume 暂时读不到额度`（打开一次 Claude Code 或保持手机远程连接即可自动续期）、`⚠️ Claude Code 登录已失效,AI Resume 读不到额度`（在终端运行 claude 并执行 /login）、`⚠️ Claude Code 把登录挪进了 Windows 凭据管理器`（AI Resume 读不到它，自动续跑会一直等待）、`⚠️ Claude 账号身份未核实,自动续跑在等待`（打开一次 Claude Code 让它写入账号信息）、其余 `⚠️ Claude 登录状态未核实,AI Resume 读不到额度`；`⚠️ <项目> 的 Claude 账号与开启续跑时不同`（换了账号，或刚从 v2.1 升级：确认账号后停止并重新开启续跑）、`⚠️ Claude Code 登录即将到期(<MM-dd HH:mm> 到期)`、`⚠️ Claude Code 登录已过期`（后两者都提示在终端运行 claude 并执行 /login） |
 
-用量上限通知的续跑句只按投递那一刻的布防快照说（`NotifyFacts.ReadArm`：严格读 `config.json` 与状态库，读不出就是“未核实”，绝不沿用不看状态的套话）。续跑只认布防时绑定的精确会话 UUID；“会续跑”是唯一一句肯定的承诺，引擎此刻已知只会一直等（要重新布防、登录失效、续跑监视卡住）时不说：
+用量上限通知的续跑句只按投递那一刻的自动续跑快照说（`NotifyFacts.ReadArm`：严格读 `config.json` 与状态库，读不出就是“未核实”，绝不沿用不看状态的套话）。续跑只认开启续跑时绑定的精确会话 UUID；“会续跑”是唯一一句肯定的承诺，引擎此刻已知只会一直等（要重新开启续跑、登录失效、续跑监视卡住）时不说：
 
-| 布防快照 | 续跑句 |
+| 自动续跑快照 | 续跑句 |
 |---|---|
-| 读不出（配置损坏，或已布防却读不了状态库） | `AI Resume 布防状态未核实,不确定会不会自动续跑` |
+| 读不出（配置损坏，或已开启续跑却读不了状态库） | `AI Resume 续跑状态未核实,不确定会不会自动续跑` |
 | 读得出，但续跑监视很久没探过额度（`EngineLiveness` 判 Stalled） | 同上，未核实 |
-| 未布防（`armed` 为 false 或没有 `armCycleId`） | `AI Resume 未布防,不会自动续跑;额度恢复后在原会话或手机远程里继续` |
-| 本轮已停止（同一轮的 `replayBlocked`、`phase=blocked`、有项目状态落在 success / limited / continued-elsewhere / running 之外，或已布防却 `enabled=false`） | `AI Resume 本轮布防已停止,不会再自动续跑;检查后在控制面解除并重新布防` |
-| 要重新布防（布防目标无效或模型对不上、供应商不在了、账号身份与布防时不同、`LastProbeReason=target-unbound`、这个项目的额度原因是 `provider-changed` / `target-unbound` / 认不出模型族，或旧配置的项目没绑定会话） | `AI Resume 要重新布防才会续跑它;在控制面解除并重新布防` |
-| Claude 登录失效（`login_expired` / `no_credentials` / `credential_store_moved`；令牌待续期只是等待，不算） | `已布防,但 AI Resume 读不到 Claude 登录,恢复前不会续跑它;在终端运行 claude 并执行 /login` |
-| 绑定的就是这个会话 | `已布防:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续` |
-| 绑定的就是这个会话，但一次性布防这一轮已处理过它（success / continued-elsewhere） | `一次性布防这一轮已处理过它,AI Resume 不会再续跑;额度恢复后在原会话或手机远程里继续` |
-| 布防的是同一项目的另一个会话 | `AI Resume 布防的是这个项目的另一个会话,不会续跑这一个;额度恢复后在原会话或手机远程里继续` |
-| 不在布防范围 | `不在 AI Resume 布防范围,不会自动续跑;额度恢复后在原会话或手机远程里继续` |
+| 未开启续跑（`armed` 为 false 或没有 `armCycleId`） | `AI Resume 未开启续跑;额度恢复后在原会话或手机远程里继续` |
+| 本轮已停止（同一轮的 `replayBlocked`、`phase=blocked`、有项目状态落在 success / limited / continued-elsewhere / running 之外，或已开启续跑却 `enabled=false`） | `AI Resume 本轮不再续跑;检查后在控制面停止续跑再重新开启` |
+| 要重新开启续跑（续跑目标无效或模型对不上、供应商不在了、账号身份与开启续跑时不同、`LastProbeReason=target-unbound`、这个项目的额度原因是 `provider-changed` / `target-unbound` / 认不出模型族，或旧配置的项目没绑定会话） | `AI Resume 要重新开启续跑,现在不会续跑它;在控制面停止续跑再重新开启` |
+| Claude 登录失效（`login_expired` / `no_credentials` / `credential_store_moved`；令牌待续期只是等待，不算） | `已开启续跑,但 AI Resume 读不到 Claude 登录,恢复前不会续跑它;在终端运行 claude 并执行 /login` |
+| 绑定的就是这个会话 | `已开启续跑:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续` |
+| 绑定的就是这个会话，但一次性模式下这一轮已处理过它（success / continued-elsewhere） | `一次性模式下这一轮已处理过它,AI Resume 不会再续跑;额度恢复后在原会话或手机远程里继续` |
+| 续跑绑定的是同一项目的另一个会话 | `AI Resume 续跑绑定的是这个项目的另一个会话,不会续跑这一个;额度恢复后在原会话或手机远程里继续` |
+| 不在续跑范围 | `不在 AI Resume 的续跑范围内,不会自动续跑;额度恢复后在原会话或手机远程里继续` |
 
-“会续跑”一句只说 AI Resume 自己会做什么（会话开在客户端时它一律不续，关掉才续），不替 Claude Code 承诺它会不会自己接上——Remote Control 会话、跨模型族的周额度它都不等。组里收到过 `quota_auto_resume_disabled` 时：不续跑的各句在第一个分号处补“;Claude Code 也不会自己继续”；会续跑的一句后半改为“;Claude Code 不会自己继续,会话还开着的话要先关掉”。多个会话结论不同时逐行写 `· <项目>「会话名」:<短句>`（如“额度恢复后会自动续跑(开着的话关掉后才续)”“不在布防范围,不会自动续跑”“要重新布防才会续跑”），有未布防、不在范围、另一个会话或这一轮已处理过的会话时，末行加“不会自动续跑的会话,额度恢复后在原会话或手机远程里继续”。
+“会续跑”一句只说 AI Resume 自己会做什么（会话开在客户端时它一律不续，关掉才续），不替 Claude Code 承诺它会不会自己接上——Remote Control 会话、跨模型族的周额度它都不等。组里收到过 `quota_auto_resume_disabled` 时：不续跑的各句在第一个分号处补“;Claude Code 也不会自己继续”；会续跑的一句后半改为“;Claude Code 不会自己继续,会话还开着的话要先关掉”。多个会话结论不同时逐行写 `· <项目>「会话名」:<短句>`（如“额度恢复后会自动续跑(开着的话关掉后才续)”“不在续跑范围,不会自动续跑”“要重新开启续跑”），有未开启续跑、不在范围、另一个会话或这一轮已处理过的会话时，末行加“不会自动续跑的会话,额度恢复后在原会话或手机远程里继续”。
 
 ### 5.8 安装、卸载、进程与日志
 
@@ -288,16 +288,16 @@ lark-cli.exe im +messages-send --as bot --user-id <open_id> --text <文案> --id
 主界面右栏「完成通知 → 飞书」：
 
 - Claude Code、OpenCode 两行开关（其余三个源在「视图 › 显示其他通知源」打开后才列出）。没检测到该工具时显示“未检测到”，开关不可点；`hookBroken` 时红“hook 失效”（OpenCode 行为“插件失效”；悬停看原因，关掉再打开可修复）；已启用但说明里还写着“核实”（OpenCode 尚无加载记录）时琥珀“待核实”；其余已启用的为“hook 正常”（命令指向的 `AiResume.Hook.exe` 在）——OpenCode 行为“插件已加载”，证据只来自它自己的日志。探测本身失败（配置正被改写、被占用，`notifications.list` 的 `unverified=true`）时显示“未核实”，开关画成既非开也非关的虚框（读屏为 mixed），点按只重新读取、不去改一个读不出来的配置，不说“已关闭”或“未检测到”。隐藏的源 hook 失效、读不出配置或仍启用时，下方留一句“… 的通知 hook 失效”“… 通知源状态未核实”或“另有 … 通知仍开启”，后接“ · 视图 › 其他通知源”。
-- “飞书机器人”一行按以下顺序取第一条成立的结论：读不到通道状态 → “未核实”；没装 lark-cli → 红“未安装 lark-cli”；副本在却读不出 → 红“凭据副本读不出”（压过历史成功，也不说“lark-cli 默认应用”）；没设收件人 → 红“未设置收件人”；后台服务（Worker）不在（`arm.get` 的 `workerRunning=false`）→ 红“后台服务未运行”，即使健康文件里有过成功记录；健康文件为 `blocked` → 红，短句取熔断原因（如“读不到机器人凭据”“凭据或配置无效”“权限或收件人有误”“被飞书限流”“网络不通”“lark-cli 无法启动”），悬停给错误码与 log_id；后台服务在不在还没读到（`arm.get` 尚未返回）→ “核验中…”；核验不出（`workerRunning` 为 `null`：进程枚举失败，或有同名进程但本用户常驻 Worker 的 Named Pipe 不应答；`arm.get` 读失败时页面也按 `null` 处理）→ “未核实”；最近一次真实尝试失败（`lastAttemptOk=false`，条目级失败如收件人跨应用、未知错误码）→ 琥珀“最近投递失败”，悬停给类别、错误码、log_id 与上次成功时间；有成功记录但那之后改过凭据、收件人或 lark-cli（`settingsVerified=false`）→ 琥珀“设置已变更”，比不出来（`settingsVerified` 为 `null`，如没有成功指纹）→ 琥珀“待核实”，都点「发送测试」核实；健康文件为 `healthy`、有成功记录且 `settingsVerified=true` → 绿“可送达”；AI Resume 没存机器范围副本、只能用 lark-cli 钥匙串 → 琥珀“未存凭据副本”（钥匙串里有没有凭据并未核实；悬停说明后台服务可能读不到，建议保存一份）；其余 → 琥珀“待核实”。`settingsVerified` 由控制面比较健康文件的 `successFingerprint` 与当前设置指纹（`NotifyFingerprint`：机器人凭据副本写入时间 + 规整后的收件人 + lark-cli 位置，SHA-256 前 16 位）；Worker 熔断时用同一指纹判断“设置一变即解除”。下方备注“发给 <遮蔽的 open_id> · 待发 N · 未送达 N”（待发取健康文件的 `backlog`，未送达是 `dead\` 里的事件数）。
+- “飞书机器人”一行按以下顺序取第一条成立的结论：读不到通道状态 → “未核实”；没装 lark-cli → 红“未安装 lark-cli”；副本在却读不出 → 红“凭据副本读不出”（压过历史成功，也不说“lark-cli 默认应用”）；没设收件人 → 红“未设置收件人”；后台服务（Worker）不在（`arm.get` 的 `workerRunning=false`）→ 红“后台服务未运行”，即使健康文件里有过成功记录；健康文件为 `blocked` → 红，短句取熔断原因（如“读不到机器人凭据”“凭据或配置无效”“权限或收件人有误”“被飞书限流”“网络不通”“lark-cli 无法启动”），悬停给错误码与 log_id；后台服务在不在还没读到（`arm.get` 尚未返回）→ “核验中…”；核验不出（`workerRunning` 为 `null`：进程枚举失败，或有同名进程但本用户常驻 Worker 的 Named Pipe 不应答；`arm.get` 读失败时页面也按 `null` 处理）→ “未核实”；最近一次真实尝试失败（`lastAttemptOk=false`，条目级失败如收件人跨应用、未知错误码）→ 琥珀“最近投递失败”，悬停给类别、错误码、log_id 与上次成功时间；有成功记录但那之后改过凭据、收件人或 lark-cli（`settingsVerified=false`）→ 琥珀“设置已变更”，比不出来（`settingsVerified` 为 `null`，如没有成功指纹）→ 琥珀“待核实”，都点「发送测试」核实；健康文件为 `healthy`、有成功记录且 `settingsVerified=true` → 绿“可送达”；AI Resume 没存机器范围副本、只能用 lark-cli 钥匙串 → 琥珀“未存凭据副本”（钥匙串里有没有凭据并未核实；悬停说明后台服务可能读不到，建议保存一份）；其余 → 琥珀“待核实”。`settingsVerified` 由控制面比较健康文件的 `successFingerprint` 与当前设置指纹（`NotifyFingerprint`：机器人凭据副本写入时间 + 规整后的收件人 + lark-cli 位置，SHA-256 前 16 位）；Worker 熔断时用同一指纹判断“设置一变即解除”。下方备注“发给 <名字，认不出时是遮蔽的 open_id> · 待发 N · 未送达 N”（待发取健康文件的 `overdue`：正常的短暂等待不提示，也不让这一行换行跳动，出现就说明真的卡住了；未送达是 `dead\` 里的事件数）。
 - “设置…”打开「飞书通知设置」；“发送测试”（与菜单「工具 › 发送测试通知」相同）先查 lark-cli、收件人与后台服务，缺一样就直接说明、不排队；排队后每 5 秒用 `notify.test.status` 问**这一条**测试通知的结局（与 `notify test` 同一判据），送达、没能送达且已停止重试（进了 `dead\`）、这一条确定失败（带类别、错误码与 log_id）或飞书投递此刻暂停（通道熔断）都如实说；失败、暂停或 90 秒没送达时用 `notify.test.withdraw` 撤回它，免得通道恢复后补发一条过时的测试通知。只有撤回成功才说“已撤回”；撤不回（后台服务正在发这一条）或撤回请求失败时再看一眼结局，如实说“已送达”“没能送达,已停止重试”或“撤回未确认，稍后仍可能收到”。
 - 页脚右侧显示“后台服务运行中 / 未运行 / 未核实”：自动续跑和完成通知都由它（`AiResume.Worker`）执行。“运行中”要有本用户常驻 Worker 的 Named Pipe 应答；同名的 `notify test`、`install` 这类 CLI 进程不开管道，只算“未核实”。
 
 「工具 › 飞书通知设置…」对话框：
 
-- 顶部一行与主界面机器人行同一结论。
+- 顶部一行与主界面机器人行同一结论，只说能不能送达与原因；应用与收件人下面各有一行。已保存的凭据与收件人先给摘要（App Secret 读不回，只说已加密保存），点「更换…」才出输入框；显隐规则在 `AR.feishuDialogModel`。
 - 机器人凭据：App ID（`cli_` 开头）与 App Secret。「保存并验证」先向飞书真实换令牌、再以令牌经 lark-cli 调一次机器人接口，两步都过才以机器范围 DPAPI 保存；存后界面读不回实值，只显示遮蔽的 App ID。有旧版 `feishu-platform.bin` 而还没有新副本时出现「导入旧版凭据」；已有副本时可「清除凭据」（二次确认，之后退回 lark-cli 钥匙串）。
-- 收件人：填写 `ou_…`，或点「识别」从 `lark-cli auth list` 列出已登录用户后选用（已保存机器人凭据时只列同一应用的用户，§5.5）；「保存」只接受规整后合法的 open_id。没有可选用户时提示先运行 `lark-cli auth login` 或手动填写。
-- 「诊断通道」用投递实际会用的凭据来源诊断：有副本时先真实换令牌（`tenant_token`）、调一次机器人接口（`bot_api`，两步决定“机器人身份就绪”），再附注入令牌后的 `lark-cli doctor`（没换到令牌就不跑）；没有副本时只跑 doctor。逐项显示检查结果，以及“机器人身份就绪/未就绪 · 凭据来源”。doctor 的说明文字会原样带出完整 app_id，界面与 `notify check` 一律把其中的 app_id 与 open_id 遮蔽后再显示。
+- 收件人：填写 `ou_…`，或点「识别」从 `lark-cli auth list` 列出已登录用户后选用（已保存机器人凭据时只列同一应用的用户，§5.5）；「保存」只接受规整后合法的 open_id，并顺手从 `lark-cli auth list` 认出名字（认不出照样保存，摘要写「名字未识别」）。主界面写「发给 名字」，open_id 进悬停。已绑定却没有名字（升级前保存的）时，每个窗口补认一次。没有可选用户时提示先运行 `lark-cli auth login` 或手动填写。
+- 「诊断通道」用投递实际会用的凭据来源诊断：有副本时先真实换令牌（`tenant_token`）、调一次机器人接口（`bot_api`，两步决定“机器人身份就绪”），再附注入令牌后的 `lark-cli doctor`（没换到令牌就不跑）；没有副本时只跑 doctor。逐项显示检查结果（中文标签，原名进悬停；AI Resume 的核验与 lark-cli 自检分两组，写明 lark-cli 是飞书官方命令行工具、不是 Claude），以及“机器人身份就绪/未就绪 · 凭据来源”。doctor 的说明文字会原样带出完整 app_id，界面与 `notify check` 一律把其中的 app_id 与 open_id 遮蔽后再显示。
 
 GUI RPC：`notify.channel`（只读状态）、`notify.check`（副本：换令牌 + 机器人接口 + doctor；钥匙串：doctor）、`notify.credential.set` / `notify.credential.import` / `notify.credential.clear`、`notify.recipient.set` / `notify.recipient.detect`、`notify.test` / `notify.test.status` / `notify.test.withdraw`；通知源开关仍是 `notifications.list` / `notifications.setEnabled`（启用时只把 `AiResume.Hook.exe` 的绝对路径交给适配器，找不到就拒绝启用；停用不要求 Hook 文件仍在；先把意图写进配置再改客户端配置，意图写不进去就失败、开关不动，改客户端失败就把这一项意图恢复原样——意图也是投递端的来源过滤）。应答只含结论、来源与遮蔽后的标识。“显示其他通知源”等偏好只存本机 WebView2 的 `localStorage`。
 
@@ -307,7 +307,7 @@ CLI（`AiResume.Worker.exe notify …`）：
 |---|---|---|
 | `list`（默认） | 五个源的 已安装 / 已启用 / 可送达 / 说明；失效时可送达列为 `False(hook 失效)`（OpenCode 为 `False(插件失效)`） | 任一已启用的源失效返回 2，否则 0 |
 | `enable <源>` / `disable <源>` | 源名为 `ClaudeCode`、`Codex`、`Cline`、`Qoder`、`OpenCode`（不分大小写）；先写意图再改客户端配置（`NotifyIntent.Apply`：改客户端失败时再探一次实际状态，只有证明没生效才恢复原意图，已部分生效或探不出时保留这次的选择）；启用时找不到 Hook 就拒绝 | 成功 0，失败 1 |
-| `check` | lark-cli 是否找到、机器人凭据来源、收件人、最近投递（健康文件：状态、原因、最近一次尝试成没成、最近成功、待发、未送达；成功之后改过设置时另起一行提醒重新核实），再做一次在线诊断（有副本：换令牌 `tenant_token` + 机器人接口 `bot_api` + 注入令牌后的 doctor；没有副本：doctor），最后打印诊断用的凭据来源 | lark-cli 在、收件人已设、bot 身份就绪、通道没有熔断且最近一次尝试不是失败时为 0，否则 2（诊断只证明机器人身份，证明不了收件人可达） |
+| `check` | lark-cli 是否找到、机器人凭据来源、收件人、最近投递（健康文件：状态、原因、最近一次尝试成没成、最近成功、待发（与界面同义，括号里另给队列总数）、未送达；成功之后改过设置时另起一行提醒重新核实），再做一次在线诊断（有副本：换令牌 `tenant_token` + 机器人接口 `bot_api` + 注入令牌后的 doctor；没有副本：doctor），最后打印诊断用的凭据来源 | lark-cli 在、收件人已设、bot 身份就绪、通道没有熔断且最近一次尝试不是失败时为 0，否则 2（诊断只证明机器人身份，证明不了收件人可达） |
 | `test` | 排队一条测试通知，最多等 90 秒看后台服务经 lark-cli 真实送达 | **这一条**测试通知进了已送达表（`completion-notify-seen.json`）且送达时间不早于排队时刻为 0（别的事件同时成功不算；撤回时后台服务恰好正在发这一条、随后确认送达也算）；没能送达且已停止重试（进了 `dead\`）、这一条确定失败（`TestFailure` 给出类别、错误码与 log_id）、飞书投递此刻仍暂停（通道熔断；到期了或改过设置都不算）或 90 秒超时为 2，失败、暂停与超时时撤回这条通知，免得通道恢复后补发一条过时的测试通知；撤不回时如实提示可能仍会送达 |
 
 未知子命令返回 1。
@@ -328,7 +328,7 @@ dotnet test csharp\AiResume.sln
 - Claude Code 三组 exec form 的写入、幂等、旧 shell form 迁移、混在用户分组时移出单独成组且不改用户 matcher、停用只删我方、所有权边界（`ClaudeCodeNotificationAdapterTests`）。
 - OpenCode v2 插件的目录形态、命令常量往返（空格、引号、中文路径）、旧单文件迁移与 `.bak`、拒绝覆盖用户入口文件、日志证据（断链 / 已加载 / 待核实）；生成的插件源码原样当 `.mjs` 在 Node 下跑 21 个 v2 事件场景，包括顶层完成只报一次、子会话不报、父会话有运行中子会话时抑制、宽限期内重新开跑不报、授权与提问各报一次、顶层失败报 `execution_failed`、会话查询失败 fail-closed、spawn 失败与事件流中断后循环不停、卸载后不再投递（`OpenCodeNotificationAdapterTests`，需要本机有 Node）。
 - 投递分级：stderr 错误信封按类别分到单条或通道、成功信封记 message_id、定位 lark-cli 只认 exe 绝不返回 cmd 垫片、`doctor` 与 `auth list` 按录制形状解析、机器人凭据存为机器范围密文且能读旧版形状、通道熔断只尝试一次且设置一变即解除、单条失败不拖累新事件、永久失败进死信且 30 分钟内跨轮同类升级为熔断、超过 24 小时的事件不补发、结果不明 55 分钟后不再重发、退出码 0 的非信封输出按已送达、最近一次失败不再显示可送达、按 `atUtc` 排序、Claude 稳定期/替代/后台暂缓（含已送出更晚完成时作废）、用户关掉的通知源不发（意图三态：从未记录不过滤，记录过的空意图全部丢弃）而 AI Resume 自己的事件照发、各类文案与模型短名（`NotificationDeliveryTests`、`NotificationWorkerTests`、`CompletionNotifierTests`）。
-- 2026-11-02 的三条规则：没落盘的会话不发（稳定期内先等，判断不了与旧事件照发）、同一周期同时撞上的会话合成一条、同一会话同一周期再撞不再发而别的会话照发、新周期再发、读不到重置时间按会话记账 5 小时且不断言是用量上限、刚到的中断先不判、事件晚于转录里的重置时间时那份证据作废、两个配置根同一时刻重置各发各的、组没攒齐先等而最早一条满 2 分钟就发、续跑句按布防快照的每个分支（含要重新布防、登录失效、监视卡住、读快照抛异常）、原生自动继续放弃并入且单独到达也按限额模板、多个会话结论不同时逐行说、会话名清洗与临时工作区判定、代表那条进死信或过期作废时同组的处理、续跑没成的提醒不露原始状态码（`LimitNotificationTests`）；`NotifyFacts` 按 2.1.309 录制形状读转录尾部（离谱的重置时间不采信、转录变了才重读）、进程登记与 `custom-title`，布防快照判出本轮已停止、要重新布防（目标无效、账号变了、额度原因）、登录失效与监视卡住，配置损坏或已布防却没有状态库时为未核实（`NotifyFactsTests`）。
+- 2026-11-02 的三条规则：没落盘的会话不发（稳定期内先等，判断不了与旧事件照发）、同一周期同时撞上的会话合成一条、同一会话同一周期再撞不再发而别的会话照发、新周期再发、读不到重置时间按会话记账 5 小时且不断言是用量上限、刚到的中断先不判、事件晚于转录里的重置时间时那份证据作废、两个配置根同一时刻重置各发各的、组没攒齐先等而最早一条满 2 分钟就发、续跑句按自动续跑快照的每个分支（含要重新开启续跑、登录失效、监视卡住、读快照抛异常）、原生自动继续放弃并入且单独到达也按限额模板、多个会话结论不同时逐行说、会话名清洗与临时工作区判定、代表那条进死信或过期作废时同组的处理、续跑没成的提醒不露原始状态码（`LimitNotificationTests`）；`NotifyFacts` 按 2.1.309 录制形状读转录尾部（离谱的重置时间不采信、转录变了才重读）、进程登记与 `custom-title`，自动续跑快照判出本轮已停止、要重新开启续跑（目标无效、账号变了、额度原因）、登录失效与监视卡住，配置损坏或已开启续跑却没有状态库时为未核实（`NotifyFactsTests`）。
 - `LarkCliInvokerTests` 用本机 lark-cli 1.0.81 录下的 stderr 信封断言，并验证含换行的 `--text` 与 `--idempotency-key` 原样到达、环境变量里的机密被脱敏。
 - 换令牌（ADR-0007）：成功应答字段在顶层、录制的 10014 / 10003 / 9499 与 429 / 5xx / 非 JSON 分类、请求形状、缓存复用与临期重换、换凭据与作废、网络与超时、生产处理器不跟随重定向；通道只注入 App ID + 令牌、换不到令牌不启动 lark-cli、缓存令牌被拒重换一次、副本读不出不改用钥匙串（`FeishuTenantTokenTests`）。
 - 控制面：只有真实换到令牌且机器人接口调通的凭据才落盘、换不到令牌时诊断不跑 doctor、收件人规整与按应用过滤的识别、成功之后改过设置则成功记录不再作数、doctor 说明里的 app_id 与 open_id 一律遮蔽、测试通知走真实队列、登录到期按阈值各提醒一次且没收件人时不写（`NotifyControlPlaneTests`，假 lark-cli 照抄 1.0.81 的录制形状）；GUI 视图模型“通知行可证伪、隐藏的源仍启用必须提示、机器人行只认真实投递、Worker 不在或核验不出时不显示可送达、最近投递失败与设置已变更不显示绿色”（`GuiPageContractTests`）。
@@ -388,8 +388,8 @@ $worker = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 | Claude Code 行红“hook 失效”，说明“hook 不完整或为旧格式” | `~/.claude/settings.json` | 三组缺一组或仍是旧 shell form；关掉再打开开关或重新 `install` |
 | 第三方工具（用量监视器、脚本里的 `claude -p --no-session-persistence`）拉起的 claude 不再通知 | 设计如此 | 没有转录的会话打不开、续不了，日志记 `outcome=Suppressed detail=session_not_persisted`；想收到就让它落盘 |
 | 同一个会话在周额度用完期间只收到一条“被用量上限打断” | `completion-notify-limits.json` | 每个会话每个限额周期（`rateLimitType + resetsAt`）只提醒一次，之后的记 `Suppressed`（`same_limit_cycle`）；别的会话撞上同一周期照样提醒；重置后再撞上是新周期，会再提醒 |
-| 限额通知说“布防状态未核实”或“是哪个额度、何时恢复未核实” | `config.json`、`runs.db`、会话转录、Worker 日志 | 配置读不出、已布防却读不了状态库、续跑监视很久没探过额度，或转录尾部没有带 `quotaLimits` 的限流记录（旧版 Claude Code、API 速率限制）；读不出就不猜 |
-| 限额通知说“要重新布防才会续跑它” | 控制面状态灯与这一行 | 布防目标无效、账号与布防时不同（换了账号或刚从 v2.1 升级）、或引擎已判这个项目要重新布防；解除并重新布防 |
+| 限额通知说“续跑状态未核实”或“是哪个额度、何时恢复未核实” | `config.json`、`runs.db`、会话转录、Worker 日志 | 配置读不出、已开启续跑却读不了状态库、续跑监视很久没探过额度，或转录尾部没有带 `quotaLimits` 的限流记录（旧版 Claude Code、API 速率限制）；读不出就不猜 |
+| 限额通知说“要重新开启续跑它” | 控制面状态灯与这一行 | 续跑目标无效、账号与开启续跑时不同（换了账号或刚从 v2.1 升级）、或引擎已判这个项目要重新开启续跑；停止并重新开启续跑 |
 | 用量上限、登录失效从不通知 | Claude Code 版本、`StopFailure` 分组 | `StopFailure` 需要 2.1.78+，exec form 需要 2.1.139+；`/hooks` 里应能看到 StopFailure 指向 AI Resume |
 | Claude VS Code 曾经不通知 | VS Code Claude 日志、版本、全局 `settings.json` | 2.1.232 曾实测缺失；后续版本已实证执行 `Stop`，不要沿用旧版本结论 |
 | 后台子代理还在跑就收到“已完成”，或一个任务收到两条完成 | 事件的 `backgroundBusy`、会话 | `background_tasks` 里有在途（running / pending）的子代理、workflow 或云端会话时 Worker 最多暂缓 30 分钟；同会话只有 2 分钟内更新的完成才会替代旧的 |

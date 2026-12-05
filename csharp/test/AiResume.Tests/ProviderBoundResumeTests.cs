@@ -39,10 +39,10 @@ public sealed class ProviderBoundResumeTests
     [InlineData("{\"data\":{},\"has_more\":false}")]
     [InlineData("{\"data\":[{\"id\":\"model & command\"}]}")]
     [InlineData("{\"data\":[],\"has_more\":true}")]
-    public void 损坏或不完整目录不得授权布防(string body) => Assert.False(ProviderModels.Parse(body).Verified);
+    public void 损坏或不完整目录不得授权开启续跑(string body) => Assert.False(ProviderModels.Parse(body).Verified);
 
     [Fact]
-    public async Task 布防后目录升级不改写目标且新布防采用新ID()
+    public async Task 开启续跑后目录升级不改写目标且新开启续跑采用新ID()
     {
         string root = TestTemp.NewDir("provider-binding");
         string model = "relay-model-1";

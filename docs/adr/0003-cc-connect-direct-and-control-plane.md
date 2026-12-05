@@ -157,9 +157,9 @@ ADR-0001 确定「cc-connect 作为目标编排内核,C# wrapper 承接 AI Resum
 | `projects.restore` | `path?` | 恢复单个;省略 `path` 则全部恢复 |
 | `dialog.pickFolder` | — | 宿主弹原生选目录框;取消返回空 `path`,**不是错误** |
 | `quota.get` / `quota.local` | `force?` | 服务端 7 天窗口 / 本地 5 小时块 |
-| `arm.get` / `arm.set` | `armed`,`paths[]`,`continuous?` | 读写布防 |
+| `arm.get` / `arm.set` | `armed`,`paths[]`,`continuous?` | 读写开启续跑 |
 
-**手动增删的持久化真身是 shadow `config.json` 的 `customProjects` / `hiddenProjects`**,与项目发现共用同一份配置指纹缓存,不另建列表。「添加」与「移除」必须互为逆操作——只写一边会让移除过的目录再也添加不回来。移除还必须同步清理 `selected`,否则用户在界面上删掉的项目引擎照样会去续跑;若因此清空了已布防的选择,连带解除布防。
+**手动增删的持久化真身是 shadow `config.json` 的 `customProjects` / `hiddenProjects`**,与项目发现共用同一份配置指纹缓存,不另建列表。「添加」与「移除」必须互为逆操作——只写一边会让移除过的目录再也添加不回来。移除还必须同步清理 `selected`,否则用户在界面上删掉的项目引擎照样会去续跑;若因此清空了已开启续跑的选择,连带停止续跑。
 
 **配置写入一律走 `ProductConfigStore.Update`(锁内重读 + 只改本次负责字段)。** GUI 与 Worker 续跑引擎并发写同一份配置,锁外读快照再整体写回会互相覆盖(红线见项目 `CLAUDE.md`)。
 

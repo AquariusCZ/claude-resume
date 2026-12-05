@@ -4,7 +4,7 @@ using AiResume.Core;
 namespace AiResume.Storage;
 
 /// <summary>
-/// S5-C 布防周期状态持久化(SQLite 单行表 product_state,事务写,迁移器幂等)。
+/// S5-C 续跑周期状态持久化(SQLite 单行表 product_state,事务写,迁移器幂等)。
 /// GUI/诊断读取可容错回默认;Worker 使用严格读取,避免损坏状态丢失 RunId 安全门禁。
 /// 写入为完整状态对象原子替换(无锁外读旧快照整体写回问题)。只操作 shadow 数据库,
 /// 绝不触碰生产状态。

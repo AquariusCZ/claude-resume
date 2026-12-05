@@ -23,36 +23,36 @@ public enum ProjectOutcome
     /// <summary>refire ≥6(误判死循环防护),该项目标记 error,继续其余项目。</summary>
     MarkedError,
 
-    /// <summary>布防周期已变化,停止本轮且不写状态。</summary>
+    /// <summary>续跑周期已变化,停止本轮且不写状态。</summary>
     CycleSuperseded,
 
-    /// <summary>项目出现不可自动重放的结果,停止本轮并等待用户重新布防。</summary>
+    /// <summary>项目出现不可自动重放的结果,停止本轮并等待用户重新开启续跑。</summary>
     Blocked,
 }
 
 /// <summary>Complete 的完成语义(对齐现役 Complete-CcuCycle)。</summary>
 public enum CycleCompletionKind
 {
-    /// <summary>一次性完成 → 解除布防(现役会写生产 config;shadow 阶段只返回语义)。</summary>
+    /// <summary>一次性完成 → 停止续跑(现役会写生产 config;shadow 阶段只返回语义)。</summary>
     Disarmed,
 
-    /// <summary>连续模式 → 保持布防,等待下一轮。</summary>
+    /// <summary>连续模式 → 保持开启续跑,等待下一轮。</summary>
     Continuous,
 
     /// <summary>周期已变化/未启用 → 本周期作废。</summary>
     Superseded,
 
-    /// <summary>本周期出现失败、停止或未确认结果;保持布防和结果可见,禁止自动重放。</summary>
+    /// <summary>本周期出现失败、停止或未确认结果;保持开启续跑和结果可见,禁止自动重放。</summary>
     Blocked,
 }
 
 /// <summary>
-/// S5-C 布防周期状态机(shadow,纯逻辑;注入时钟/存储)。语义对齐现役 checker.ps1 主循环:
+/// S5-C 续跑周期状态机(shadow,纯逻辑;注入时钟/存储)。语义对齐现役 checker.ps1 主循环:
 /// cycleId = config.armCycleId,周期变化即失效;phase=idle/waiting/resuming/done;
 /// 探测节奏:可用 → probeIntervalMinutes(默认 15,≥2 校验),限流 → 4 分钟;
 /// realReset 字段只取服务端精确值(仅覆盖,不清零);sawLimited/limitedRefires(≥6 防死循环);
-/// 未限流过就可用 → 保持布防继续监视(不误解除)。每次状态写前校验周期活跃,失效不写。
-/// shadow 模式零生产写入:Complete 只判定语义,解除布防的 config 写由现役完成。
+/// 未限流过就可用 → 保持开启续跑继续监视(不误解除)。每次状态写前校验周期活跃,失效不写。
+/// shadow 模式零生产写入:Complete 只判定语义,停止续跑的 config 写由现役完成。
 /// </summary>
 public sealed class CheckerCycle
 {
@@ -130,6 +130,8 @@ public sealed class CheckerCycle
         }
 
         state.CycleId = config.ArmCycleId;
+        // 新周期马上判定一次:上一轮的探测时间不能拖住它(否则刚开启续跑最长要等满一个探测间隔,界面一直是「待初始化」)。
+        state.LastProbeUtc = null;
         state.Phase = CheckerState.PhaseWaiting;
         state.ProjectStatus = new Dictionary<string, string>();
         state.ProjectNotes = new Dictionary<string, ProjectNote>();
@@ -194,7 +196,7 @@ public sealed class CheckerCycle
     }
 
     /// <summary>
-    /// 探测结果 ready:未观测到过限流 → 保持布防继续监视(不解除、不续跑,现役"布防先于限流"流程);
+    /// 探测结果 ready:未观测到过限流 → 保持开启续跑继续监视(不解除、不续跑,现役"开启续跑先于限流"流程);
     /// 观测到过限流 → 恢复触发,phase=resuming,返回 StartResuming。周期失效 → KeepWatching。
     /// </summary>
     public ProbeDecision OnReady(ProductConfig config, CheckerState state, ClaudeProbeResult probe)
@@ -266,7 +268,7 @@ public sealed class CheckerCycle
     /// <item>连续模式下已完成的项目再次被打断会重新入队;一次性模式每个项目最多续一次。</item>
     /// <item>存在「待续跑且三维都放行」的项目 → StartResuming;一次性周期全部项目完成 → CompleteCycle。</item>
     /// </list>
-    /// 从未被打断的项目让一次性周期保持监视：宁可多守一会儿，也不能在它稍后被打断时已经解除布防。
+    /// 从未被打断的项目让一次性周期保持监视：宁可多守一会儿，也不能在它稍后被打断时已经停止续跑。
     /// </summary>
     public ProbeDecision OnProbe(ProductConfig config, CheckerState state, ClaudeProbeResult probe)
     {
@@ -626,7 +628,7 @@ public sealed class CheckerCycle
 
     /// <summary>
     /// 完成语义(对齐 Complete-CcuCycle):周期失效/未启用 → Superseded;连续模式 → Continuous;
-    /// 否则 → Disarmed(一次性完成,现役会解除生产布防;shadow 阶段只返回语义,不写生产)。
+    /// 否则 → Disarmed(一次性完成,现役会解除生产开启续跑;shadow 阶段只返回语义,不写生产)。
     /// 周期有效时先收尾 state(phase=done、sawLimited=false、limitedRefires=0)并持久化。
     /// </summary>
     public CycleCompletionKind Complete(ProductConfig config, CheckerState state)

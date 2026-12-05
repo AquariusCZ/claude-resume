@@ -70,7 +70,14 @@ public sealed class DeliveryHealth
 
     public string? LastLogId { get; set; }
 
+    /// <summary>队列里还没发出去的全部条目,含设计内的等待(稳定期、限额合并、后台任务未完)。只供诊断。</summary>
     public int Backlog { get; set; }
+
+    /// <summary>
+    /// 其中真的卡住了的:等够 <see cref="CompletionNotifier.OverdueAfter"/> 还没送出去,且不在设计内的等待里。
+    /// 界面的「待发 N」只看它,正常的短暂等待不提示,也不让那一行换行跳动。
+    /// </summary>
+    public int Overdue { get; set; }
 
     public int Dead { get; set; }
 
@@ -131,7 +138,7 @@ public sealed class DeliveryHealth
 ///   (2026-11 实证:第三方用量监视器每 8 小时以 <c>--no-session-persistence</c> 拉起 claude 刷新令牌,周额度用完的两天里每次都报「中断」)。</item>
 /// <item>用量上限中断(StopFailure rate_limit 与原生自动继续放弃的 <c>quota_auto_resume_disabled</c>)按限额周期
 ///   (转录里服务端给的 <c>rateLimitType + resetsAt</c>,读不到时按会话、5 小时)只提醒一次:同时被打断的会话合成一条,
-///   之后同周期的直接丢弃;文案按投递那一刻的布防快照说清会不会自动续跑、何时重置。</item>
+///   之后同周期的直接丢弃;文案按投递那一刻的自动续跑快照说清会不会自动续跑、何时重置。</item>
 /// </list>
 /// 本类只负责队列扫描、去重、退避与文件生命周期;实际投递通过注入的 <c>send</c> 委托完成,
 /// 测试注入假实现,绝不触碰真实网络。
@@ -158,6 +165,9 @@ public sealed class CompletionNotifier
 
     /// <summary>同一限额周期的中断最多攒这么久就发:最新一条满稳定期,或最早一条满 2 分钟(陆续撞墙的会话不无限推迟)。</summary>
     private static readonly TimeSpan LimitGroupCap = TimeSpan.FromMinutes(2);
+
+    /// <summary>事件发生这么久还没送出去,才算卡住、才在界面上提示「待发」。</summary>
+    public static readonly TimeSpan OverdueAfter = TimeSpan.FromMinutes(2);
 
     /// <summary>读不到重置时间时按会话记账的时长:最短的限额窗口(5 小时)。</summary>
     private static readonly TimeSpan SessionLimitKeep = TimeSpan.FromHours(5);
@@ -193,8 +203,8 @@ public sealed class CompletionNotifier
     /// (例如 Codex <c>config.toml</c> 里旧版 <c>notify</c> 链,那是共享键，按 ADR-0005 只提示不改写),这里统一丢弃。
     /// </param>
     /// <param name="facts">
-    /// Claude Code 通知定稿前核对的外部事实(转录在不在、限额周期、会话名、布防快照)。null = 一律「不知道」:
-    /// 不过滤不落盘的会话,限额按会话记账,续跑句写「布防状态未核实」。
+    /// Claude Code 通知定稿前核对的外部事实(转录在不在、限额周期、会话名、自动续跑快照)。null = 一律「不知道」:
+    /// 不过滤不落盘的会话,限额按会话记账,续跑句写「续跑状态未核实」。
     /// </param>
     public CompletionNotifier(
         string eventsDir,
@@ -902,7 +912,8 @@ public sealed class CompletionNotifier
             diagnostics.Add(limitsDiagnostic.Replace("seen_", "limits_", StringComparison.Ordinal));
         }
 
-        health.Backlog = items.Count(item => item.Outcome is NotifyOutcome.Deferred or NotifyOutcome.Failed or NotifyOutcome.Skipped);
+        health.Backlog = items.Count(IsBacklog);
+        health.Overdue = items.Count(item => IsOverdue(item, queue, nowUtc));
         health.Dead = CountDead();
         // 熔断到期但这轮没有可探测的条目时保持 blocked:直到下一次真实尝试给出结论，界面不得提前转绿。
         health.UpdatedAtUtc = nowUtc;
@@ -1010,6 +1021,24 @@ public sealed class CompletionNotifier
     private static TimeSpan AgeOf(QueuedEvent item, DateTimeOffset nowUtc) =>
         item.AtUtc is { } at ? nowUtc - at : TimeSpan.MaxValue;
 
+    private static bool IsBacklog(NotifyItemResult item) =>
+        item.Outcome is NotifyOutcome.Deferred or NotifyOutcome.Failed or NotifyOutcome.Skipped;
+
+    /// <summary>
+    /// 设计内的等待不算卡住:稳定期、合进同一条限额消息的其余几条、后台任务未完(合理地暂缓到 30 分钟)。
+    /// 读不出来的事件不在解析后的队列里,不知道等了多久,按卡住算,不能藏起来。
+    /// </summary>
+    private static bool IsOverdue(NotifyItemResult item, IReadOnlyCollection<QueuedEvent> queue, DateTimeOffset nowUtc)
+    {
+        if (!IsBacklog(item) || item.Detail is "settling" or "limit_group" or "background_busy")
+        {
+            return false;
+        }
+
+        QueuedEvent? queued = queue.FirstOrDefault(other => other.EventId == item.EventId);
+        return queued is null || AgeOf(queued, nowUtc) >= OverdueAfter;
+    }
+
     /// <summary>读一项外部事实;没注入或读的时候抛了都按「不知道」——事实读不了不能让一条通知卡住整轮。</summary>
     private T? ReadFact<T>(Func<INotifyFacts, T?> read)
     {
@@ -1072,7 +1101,7 @@ public sealed class CompletionNotifier
 
     /// <summary>
     /// 一个限额周期一条消息:哪些会话停了、哪个额度用完、预计何时重置、AI Resume 会不会续跑它们。
-    /// 续跑句只按投递那一刻的布防快照说;快照读不了就说「未核实」,绝不沿用「会按布防自动续跑」这种不看状态的套话。
+    /// 续跑句只按投递那一刻的自动续跑快照说;快照读不了就说「未核实」,绝不沿用「会按布防自动续跑」这种不看状态的套话。
     /// </summary>
     internal static string BuildLimitText(IReadOnlyList<LimitSession> sessions, LimitFacts? window, ArmSnapshot? arm, DateTimeOffset nowUtc)
     {
@@ -1123,7 +1152,7 @@ public sealed class CompletionNotifier
         return string.Join("\n", lines);
     }
 
-    /// <summary>这个会话额度恢复后会不会被 AI Resume 续跑。只看布防绑定的精确会话 UUID:同项目的其它会话不续(ADR-0006)。</summary>
+    /// <summary>这个会话额度恢复后会不会被 AI Resume 续跑。只看开启续跑时绑定的精确会话 UUID:同项目的其它会话不续(ADR-0006)。</summary>
     internal enum ResumeOutlook { Unknown, NotArmed, Stopped, NeedsRearm, LoginHeld, NotInScope, OtherSession, Handled, WillResume }
 
     internal static ResumeOutlook OutlookFor(QueuedEvent item, ArmSnapshot? arm)
@@ -1147,7 +1176,7 @@ public sealed class CompletionNotifier
             string.Equals(project.SessionId, item.SessionId, StringComparison.OrdinalIgnoreCase));
         if (bound is not null)
         {
-            // 「会续跑」是飞书里唯一一句肯定的承诺:引擎此刻已知会一直等下去(要重新布防、登录失效、监视卡住)就不能这么说。
+            // 「会续跑」是飞书里唯一一句肯定的承诺:引擎此刻已知会一直等下去(要重新开启续跑、登录失效、监视卡住)就不能这么说。
             return arm.Hold == ArmSnapshot.HoldStalled ? ResumeOutlook.Unknown
                 : arm.Hold == ArmSnapshot.HoldRearm || bound.NeedsRearm ? ResumeOutlook.NeedsRearm
                 : bound.Handled && !arm.Continuous ? ResumeOutlook.Handled
@@ -1158,7 +1187,7 @@ public sealed class CompletionNotifier
         ArmedProject[] sameProject = arm.Projects
             .Where(project => AiResume.Worker.Products.ProjectPaths.Equal(project.Path, item.Cwd))
             .ToArray();
-        // 旧配置的项目没有绑定会话:引擎认不出哪个会话该续,重新布防才会绑定。
+        // 旧配置的项目没有绑定会话:引擎认不出哪个会话该续,重新开启续跑才会绑定。
         return sameProject.Any(project => string.IsNullOrWhiteSpace(project.SessionId)) ? ResumeOutlook.NeedsRearm
             : sameProject.Length > 0 ? ResumeOutlook.OtherSession
             : ResumeOutlook.NotInScope;
@@ -1171,34 +1200,34 @@ public sealed class CompletionNotifier
         const string manual = ";额度恢复后在原会话或手机远程里继续";
         return outlook switch
         {
-            ResumeOutlook.NotArmed => "AI Resume 未布防,不会自动续跑" + claude + manual,
-            ResumeOutlook.Stopped => "AI Resume 本轮布防已停止,不会再自动续跑" + claude + ";检查后在控制面解除并重新布防",
-            ResumeOutlook.NeedsRearm => $"AI Resume 要重新布防才会续跑{them}" + claude + ";在控制面解除并重新布防",
-            ResumeOutlook.LoginHeld => $"已布防,但 AI Resume 读不到 Claude 登录,恢复前不会续跑{them}" + claude + ";在终端运行 claude 并执行 /login",
-            ResumeOutlook.NotInScope => "不在 AI Resume 布防范围,不会自动续跑" + claude + manual,
+            ResumeOutlook.NotArmed => "AI Resume 未开启续跑" + claude + manual,
+            ResumeOutlook.Stopped => "AI Resume 本轮不再续跑" + claude + ";检查后在控制面停止续跑再重新开启",
+            ResumeOutlook.NeedsRearm => $"AI Resume 要重新开启续跑,现在不会续跑{them}" + claude + ";在控制面停止续跑再重新开启",
+            ResumeOutlook.LoginHeld => $"已开启续跑,但 AI Resume 读不到 Claude 登录,恢复前不会续跑{them}" + claude + ";在终端运行 claude 并执行 /login",
+            ResumeOutlook.NotInScope => "不在 AI Resume 的续跑范围内,不会自动续跑" + claude + manual,
             ResumeOutlook.OtherSession => (plural
-                ? "AI Resume 布防的是它们所在项目的另一个会话,不会续跑它们"
-                : "AI Resume 布防的是这个项目的另一个会话,不会续跑这一个") + claude + manual,
-            ResumeOutlook.Handled => $"一次性布防这一轮已处理过{them},AI Resume 不会再续跑" + claude + manual,
+                ? "AI Resume 续跑绑定的是它们所在项目的另一个会话,不会续跑它们"
+                : "AI Resume 续跑绑定的是这个项目的另一个会话,不会续跑这一个") + claude + manual,
+            ResumeOutlook.Handled => $"一次性模式下这一轮已处理过{them},AI Resume 不会再续跑" + claude + manual,
             // 会话开在客户端时 AI Resume 一律不续跑(交给客户端),关掉才续——这句只说 AI Resume 自己会做什么,
             // 不替 Claude Code 承诺它会不会自己接上(Remote Control 会话、跨模型族的周额度它都不等)。
-            ResumeOutlook.WillResume => $"已布防:额度恢复后 AI Resume 会续跑{them}" +
+            ResumeOutlook.WillResume => $"已开启续跑:额度恢复后 AI Resume 会续跑{them}" +
                 (claudeGaveUp ? ";Claude Code 不会自己继续,会话还开着的话要先关掉" : ";会话还开着的话 AI Resume 不插手,关掉后才续"),
-            _ => "AI Resume 布防状态未核实,不确定会不会自动续跑" + claude,
+            _ => "AI Resume 续跑状态未核实,不确定会不会自动续跑" + claude,
         };
     }
 
     private static string ResumeShort(ResumeOutlook outlook, bool claudeGaveUp) => outlook switch
     {
-        ResumeOutlook.NotArmed => "未布防,不会自动续跑",
-        ResumeOutlook.Stopped => "本轮布防已停止,不会再自动续跑",
-        ResumeOutlook.NeedsRearm => "要重新布防才会续跑",
+        ResumeOutlook.NotArmed => "未开启续跑",
+        ResumeOutlook.Stopped => "本轮不再续跑",
+        ResumeOutlook.NeedsRearm => "要重新开启续跑",
         ResumeOutlook.LoginHeld => "Claude 登录失效,恢复前不会续跑",
-        ResumeOutlook.NotInScope => "不在布防范围,不会自动续跑",
-        ResumeOutlook.OtherSession => "布防的是同项目另一个会话,不会续跑它",
+        ResumeOutlook.NotInScope => "不在续跑范围,不会自动续跑",
+        ResumeOutlook.OtherSession => "续跑绑定的是同项目另一个会话,不会续跑它",
         ResumeOutlook.Handled => "这一轮已处理过,不会再自动续跑",
         ResumeOutlook.WillResume => "额度恢复后会自动续跑(开着的话关掉后才续)",
-        _ => "布防状态未核实",
+        _ => "续跑状态未核实",
     } + (!claudeGaveUp ? string.Empty
         : outlook == ResumeOutlook.WillResume ? ";Claude Code 不会自己继续"
         : ";Claude Code 也不会自己继续");
@@ -1317,13 +1346,13 @@ public sealed class CompletionNotifier
             "在原会话或手机远程里直接继续;关闭会话后 AI Resume 会自动续跑"),
         "resume-started" => ($"▶️ {project} 已开始自动续跑", null),
         "resume-succeeded" => ($"✅ {project} 自动续跑完成", null),
-        // stopped:续跑中解除或重新布防、周期作废,引擎把进程停了——这是用户(或配置变化)让它停的,不说「锁住」。
-        "resume-failed" when detail == "stopped" => ($"⏹️ {project} 自动续跑已中止", "打开会话检查结果;需要时重新布防"),
+        // stopped:续跑中解除或重新开启续跑、周期作废,引擎把进程停了——这是用户(或配置变化)让它停的,不说「锁住」。
+        "resume-failed" when detail == "stopped" => ($"⏹️ {project} 自动续跑已中止", "打开会话检查结果;需要时重新开启续跑"),
         "resume-failed" when detail == "cancel-pending" => ($"⚠️ {project} 自动续跑正在终止,进程还没退出",
             "确认进程退出前不会启动新的续跑"),
         "resume-failed" => ($"⚠️ {project} 自动续跑未确认完成" +
             (detail is null || RunStatusText(detail) is "未确认完成" ? string.Empty : $"({RunStatusText(detail)})"),
-            "打开会话检查结果;这一轮不会再自动续跑,检查后解除并重新布防"),
+            "打开会话检查结果;这一轮不会再自动续跑,检查后停止并重新开启续跑"),
         // 读不到额度的原因各不相同,建议必须跟着原因走:令牌过期等续期就好,登录失效只能 /login,凭据挪走了打开 Claude Code 也没用。
         "credentials-unavailable" => detail switch
         {
@@ -1339,8 +1368,8 @@ public sealed class CompletionNotifier
             "execution-unverified" => "(执行条件未核实)",
             _ => string.Empty,
         }), "打开控制面查看这一行的原因;修好后会自动重试"),
-        "provider-changed" => ($"⚠️ {project} 的 Claude 账号与布防时不同",
-            "换了账号,或刚从 v2.1 升级(账号身份的算法变了):确认账号后解除并重新布防"),
+        "provider-changed" => ($"⚠️ {project} 的 Claude 账号与开启续跑时不同",
+            "换了账号,或刚从 v2.1 升级(账号身份的算法变了):确认账号后停止并重新开启续跑"),
         "login-expiring" => ("⚠️ Claude Code 登录即将到期" + (detail is null ? string.Empty : $"({detail})"),
             "在终端运行 claude 并执行 /login,否则到期后读不到额度、无法自动续跑"),
         "login-expired" => ("⚠️ Claude Code 登录已过期", "在终端运行 claude 并执行 /login"),

@@ -145,11 +145,11 @@ public static class NotifyCommand
             // 换令牌请求自己的网络路径(与 lark-cli 同一规则:只认 HTTPS_PROXY / NO_PROXY);后台服务的环境可能与这个终端不同。
             Console.WriteLine($"换令牌网络路径(本终端环境): {FeishuTenantToken.DescribeRoute(Environment.GetEnvironmentVariable)}");
         }
-        Console.WriteLine($"收件人: {(status.RecipientSet ? status.RecipientMasked : "未设置")}");
+        Console.WriteLine($"收件人: {(!status.RecipientSet ? "未设置" : status.RecipientName is { } name ? $"{name}({status.RecipientMasked})" : status.RecipientMasked)}");
         if (status.Health is { } health)
         {
             string lastAttempt = health.LastAttemptOk switch { true => "成功", false => "失败(" + (health.LastErrorClass ?? "?") + ")", null => "-" };
-            Console.WriteLine($"最近投递: 状态={health.State} 原因={health.Reason ?? "-"} 最近一次尝试={lastAttempt} 最近成功={health.LastSuccessUtc?.ToLocalTime():MM-dd HH:mm} 待发={health.Backlog} 未送达={health.Dead}");
+            Console.WriteLine($"最近投递: 状态={health.State} 原因={health.Reason ?? "-"} 最近一次尝试={lastAttempt} 最近成功={health.LastSuccessUtc?.ToLocalTime():MM-dd HH:mm} 待发={health.Overdue}(队列里共 {health.Backlog} 条) 未送达={health.Dead}");
             if (status.SettingsVerified == false)
             {
                 Console.WriteLine("  注意:最近一次成功之后改过机器人凭据、收件人或 lark-cli,那次成功不再作数;运行 notify test 重新核实。");

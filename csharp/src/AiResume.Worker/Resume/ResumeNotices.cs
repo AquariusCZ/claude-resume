@@ -11,7 +11,7 @@ namespace AiResume.Worker.Resume;
 /// </summary>
 /// <param name="Type">
 /// session-open(额度已恢复但会话仍开在客户端)/ resume-started / resume-succeeded / resume-failed /
-/// credentials-unavailable(登录令牌过期，读不到额度)/ provider-changed(账号变化，需重新布防)。
+/// credentials-unavailable(登录令牌过期，读不到额度)/ provider-changed(账号变化，需重新开启续跑)。
 /// </param>
 public sealed record ResumeNotice(string Type, string ProjectPath, string DedupeKey, string? ModelId = null, string? Detail = null);
 

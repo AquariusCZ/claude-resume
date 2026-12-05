@@ -374,7 +374,7 @@ public class ControlPlaneBridgeProjectsTests : IDisposable
     }
 
     [Fact]
-    public async Task Remove_最后一个已布防项目时连带解除布防()
+    public async Task Remove_最后一个已开启续跑项目时连带停止续跑()
     {
         // Arrange: 手工写一份含 Selected=[p1]、Armed=true 的配置
         string p1 = Path.Combine(_tempRoot, "proj_remove_3");
@@ -606,9 +606,9 @@ public class ControlPlaneBridgeProjectsTests : IDisposable
     }
 
     [Fact]
-    public async Task 布防的临时工作区用绑定会话自己的名字_不拿目录里最新会话的名字顶替()
+    public async Task 开启续跑的临时工作区用绑定会话自己的名字_不拿目录里最新会话的名字顶替()
     {
-        // Arrange: 同一个临时工作区里有原会话(布防绑定)和后来 fork 出的会话(目录里最新)。
+        // Arrange: 同一个临时工作区里有原会话(开启续跑时绑定)和后来 fork 出的会话(目录里最新)。
         string claudeRoot = Path.Combine(_fakeHome, ".claude");
         string scratch = Path.Combine(_tempRoot, "Claude-Data", "claude_x", "scratch-workspaces", "g1", "g2", "scratch-2026-10-28-f22194");
         string normal = Path.Combine(_tempRoot, "ledger-api");
@@ -637,13 +637,13 @@ public class ControlPlaneBridgeProjectsTests : IDisposable
             engineProcessDetector: () => true,
             workerPing: () => true);
 
-        // Act: 页面先列队列(记下每个项目的会话目录),再读布防状态。
+        // Act: 页面先列队列(记下每个项目的会话目录),再读续跑状态。
         JsonElement items = GetPayload(await bridge.HandleAsync("""{"id":"q","type":"projects.list"}""", CancellationToken.None)).GetProperty("items");
         JsonElement projects = GetPayload(await bridge.HandleAsync("""{"id":"a","type":"arm.get"}""", CancellationToken.None)).GetProperty("projects");
         JsonElement Project(string path) => projects.EnumerateArray()
             .Single(e => string.Equals(e.GetProperty("path").GetString(), path, StringComparison.OrdinalIgnoreCase));
 
-        // Assert: 队列行说的是目录里最近的会话;布防项说的是布防绑定的那个。配置里的 name 仍是目录名(它会进续跑引擎日志)。
+        // Assert: 队列行说的是目录里最近的会话;续跑项说的是开启续跑时绑定的那个。配置里的 name 仍是目录名(它会进续跑引擎日志)。
         Assert.Equal("整理发布说明 (fork)", items.EnumerateArray()
             .Single(e => string.Equals(e.GetProperty("path").GetString(), scratch, StringComparison.OrdinalIgnoreCase)).GetProperty("sessionName").GetString());
         Assert.Equal("scratch-2026-10-28-f22194", Project(scratch).GetProperty("name").GetString());

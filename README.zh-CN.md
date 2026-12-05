@@ -18,7 +18,7 @@
 
 ![AI Resume 控制面：额度磁贴、续跑队列、Claude 登录与飞书通知（演示数据）](docs/assets/panel.png)
 
-<p align="center"><sub>演示数据：三个项目已布防，一个在等 Fable 周额度，一个会话还开着、关掉后才续，一个没被打断、只是监视着。右栏的琥珀色是如实相告：Claude 登录 3 天内到期。</sub></p>
+<p align="center"><sub>演示数据：三个项目已开启续跑，一个在等 Fable 周额度，一个会话还开着、关掉后才续，一个没被打断、只是监视着。右栏的琥珀色是如实相告：Claude 登录 3 天内到期。</sub></p>
 
 ## 为什么需要它
 
@@ -26,7 +26,7 @@ Claude Code 自带的自动继续（`autoContinueAtUsageLimit`，2.1.234 起默�
 
 AI Resume 补的就是这一块。两边各管一摊，互不抢活：
 
-| 场景 | Claude Code 自带的自动继续 | AI Resume（已布防的项目） |
+| 场景 | Claude Code 自带的自动继续 | AI Resume（已开启续跑的项目） |
 |---|---|---|
 | 会话还开着（终端、桌面端、VS Code） | 原地等，重置后自动接上 | 不插手；额度恢复 10 分钟后还没接上，飞书提醒你一次 |
 | 会话已经关掉 | 不管（进程退出，等待随之结束） | 额度真的恢复后，用 `claude --resume` 把原会话接着跑 |
@@ -48,7 +48,7 @@ AI Resume 补的就是这一块。两边各管一摊，互不抢活：
 ### 飞书私信：跑完、出错、等你，都会告诉你
 
 - 覆盖 Claude Code 和 OpenCode 的三类事件：跑完了、因错误中断、停下来等你（授权、确认、输入）。
-- 撞上用量上限时，同一个会话在一个限额周期里只提醒一次；同时被打断的几个会话合成一条，并按发出那一刻的布防状态说清 AI Resume 会不会续跑它们。
+- 撞上用量上限时，同一个会话在一个限额周期里只提醒一次；同时被打断的几个会话合成一条，并按发出那一刻的续跑状态说清 AI Resume 会不会续跑它们。
 - 经官方 lark-cli 用你自己的飞书机器人发送。单条失败只推迟这一条；凭据失效、断网、被飞书限流这类影响所有消息的问题，会让飞书投递暂停一阵，之后自动重试。
 
 收到的消息长这样（合成示例）：
@@ -57,7 +57,7 @@ AI Resume 补的就是这一块。两边各管一摊，互不抢活：
 ⏸️ atlas-docs 被用量上限打断
 Claude Code · Opus 5.5 · 02:14 · 「迁移文档站」
 5 小时额度已用完,预计 04:30 重置
-已布防:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续
+已开启续跑:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续
 ```
 
 等额度恢复、会话也关掉，还会陆续收到「▶️ atlas-docs 已开始自动续跑」和「✅ atlas-docs 自动续跑完成」。
@@ -81,8 +81,8 @@ Claude Code · Opus 5.5 · 02:14 · 「迁移文档站」
 ```mermaid
 flowchart TB
     accTitle: AI Resume 的续跑流程
-    accDescr: 已布防项目的会话撞上用量上限后，开着的交给 Claude Code 自带的自动继续；关掉的由 AI Resume 逐项目核对，全部通过才用 claude --resume 续跑原会话，并经飞书私信告诉你。
-    hit(["⏸️ 已布防项目的会话<br/>被用量上限打断"]) --> open{"会话还开着？"}
+    accDescr: 已开启续跑项目的会话撞上用量上限后，开着的交给 Claude Code 自带的自动继续；关掉的由 AI Resume 逐项目核对，全部通过才用 claude --resume 续跑原会话，并经飞书私信告诉你。
+    hit(["⏸️ 已开启续跑项目的会话<br/>被用量上限打断"]) --> open{"会话还开着？"}
     open -- "开着" --> native["Claude Code 自带的<br/>自动继续接手"]
     native -. "10 分钟后还没接上" .-> remind(["📱 飞书提醒你"])
     native -. "你把会话关了" .-> gate
@@ -103,7 +103,7 @@ flowchart TB
 | Windows 10 / 11 | 界面基于 WebView2：Windows 11 自带；Windows 10 若没有，装一下 [WebView2 运行时](https://developer.microsoft.com/microsoft-edge/webview2/) |
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | 目前从源码构建 |
 | [Claude Code](https://claude.com/claude-code) 2.1.139 或更新 | `claude.exe` 在 `PATH` 上，并已用你的 Claude 账号登录 |
-| Node.js 与官方 [lark-cli](https://github.com/larksuite/cli) | 飞书通知用：`npm i -g @larksuite/cli`（已对 1.0.81 核对），另需一个启用了机器人的飞书自建应用。目前只支持飞书，不支持 Lark 国际版 |
+| Node.js 与官方 [lark-cli](https://github.com/larksuite/cli) | 飞书通知用：`npm i -g @larksuite/cli`（已对 1.0.98 核对），另需一个启用了机器人的飞书自建应用。目前只支持飞书，不支持 Lark 国际版 |
 
 可选：OpenCode 2.x，用于它的完成通知和 DeepSeek 余额；Codex CLI，用于 Codex 额度与续跑（默认隐藏）。
 
@@ -137,7 +137,7 @@ csharp\src\AiResume.Worker\bin\Release\net10.0-windows\AiResume.Worker.exe insta
    - 打开「工具 › 飞书通知设置…」，填 App ID（`cli_…`）和 App Secret，点「保存并验证」。
    - 收件人：点「识别」从已登录 lark-cli 的用户里挑自己（列表是空的，就先用这个应用运行一次 `lark-cli auth login`），或者粘贴你的 `ou_…` open_id 后点「保存」。open_id 按应用区分，必须取自这个机器人所在的应用。
    - 关掉对话框，点右栏的「发送测试」，手机上应该收到「🧪 AI Resume 测试通知」。没收到就回对话框点「诊断通道」，或者运行下面的 `notify check`。
-4. **布防**，也就是把项目交给 AI Resume 守着。在续跑队列里勾选要守护的项目，每个项目默认「沿用会话」最近用的模型，也可以单独换。先点「预览…」看看每个项目现在的判定，再点「布防」。布防会把每个项目绑定到它此刻最近的那个会话，所以先开始干活再布防；之后在同一项目里新开的会话，要解除后重新布防才算数。默认是一次性的：所有项目都续完就自动解除；想每次被打断都续，打开「工具 › 连续模式」（下次布防时生效）。
+4. **开启续跑**，也就是把项目交给 AI Resume 守着。在续跑队列里勾选要守护的项目，每个项目默认「沿用会话」最近用的模型，也可以单独换。先点「预览…」看看每个项目现在的判定，再点「开启续跑」。开启续跑会把每个项目绑定到它此刻最近的那个会话，所以先开始干活再开启续跑；之后在同一项目里新开的会话，要停止后重新开启续跑才算数。默认是一次性的：所有项目都续完就自动解除；想每次被打断都续，打开「工具 › 连续模式」（下次开启续跑时生效）。
 
 装好后想核对一遍，可以跑这三条：
 
@@ -163,7 +163,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 <details>
 <summary><b>Claude Code 自己不是会自动继续吗？</b></summary>
 
-会，但只管还开着的交互会话，Remote Control 会话和要等一天以上才重置的周额度它也不等。AI Resume 只续已经关掉的会话；开着的会话（包括 Remote Control）它一律不插手，项目已布防的话，额度恢复 10 分钟后还没接上就飞书提醒你，你可以就地继续，也可以关掉会话交给它。见上面的[分工表](#为什么需要它)。
+会，但只管还开着的交互会话，Remote Control 会话和要等一天以上才重置的周额度它也不等。AI Resume 只续已经关掉的会话；开着的会话（包括 Remote Control）它一律不插手，项目已开启续跑的话，额度恢复 10 分钟后还没接上就飞书提醒你，你可以就地继续，也可以关掉会话交给它。见上面的[分工表](#为什么需要它)。
 
 </details>
 
@@ -184,7 +184,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 <details>
 <summary><b>续跑失败了会怎样？</b></summary>
 
-分两种。还没启动就被拦下的（会话刚被打开、令牌快过期、配置刚改过），只跳过这一轮，下一轮重新判定；续跑进程起来以后出了问题，这一轮就停住，不会再自动续跑，等你检查后解除并重新布防。刚续上又撞了限，这个项目回到等待，不会一直占着队列。
+分两种。还没启动就被拦下的（会话刚被打开、令牌快过期、配置刚改过），只跳过这一轮，下一轮重新判定；续跑进程起来以后出了问题，这一轮就停住，不会再自动续跑，等你检查后停止并重新开启续跑。刚续上又撞了限，这个项目回到等待，不会一直占着队列。
 
 </details>
 
@@ -205,7 +205,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 <details>
 <summary><b>人不在电脑前，怎么在手机上接着干？</b></summary>
 
-用 Claude Code 官方的 [Remote Control](https://code.claude.com/docs/en/remote-control)（`claude remote-control`）。它需要 Claude 订阅登录，本机的 `claude` 进程也要一直开着，这个进程还会顺带续期登录令牌。会话仍跑在这台电脑上，所以 hook 照常触发、通知照常发。Remote Control 会话开着时 AI Resume 不插手，Claude Code 也不会在撞限后自动继续它；项目已布防的话，额度恢复 10 分钟后那条飞书提醒，就是你该在手机上接着干的信号。AI Resume 自己不做聊天机器人。
+用 Claude Code 官方的 [Remote Control](https://code.claude.com/docs/en/remote-control)（`claude remote-control`）。它需要 Claude 订阅登录，本机的 `claude` 进程也要一直开着，这个进程还会顺带续期登录令牌。会话仍跑在这台电脑上，所以 hook 照常触发、通知照常发。Remote Control 会话开着时 AI Resume 不插手，Claude Code 也不会在撞限后自动继续它；项目已开启续跑的话，额度恢复 10 分钟后那条飞书提醒，就是你该在手机上接着干的信号。AI Resume 自己不做聊天机器人。
 
 </details>
 
@@ -213,7 +213,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 <summary><b>支持 Codex、OpenCode、Cline、Qoder 吗？</b></summary>
 
 - **OpenCode 2.x**：完成通知，外加它所用 DeepSeek 账户的余额（只展示，不参与续跑）。
-- **Codex**：默认隐藏，打开「视图 › 显示 Codex」后出现额度磁贴，也可选为续跑供应商。它用 `%USERPROFILE%\.codex\auth.json` 里的官方 ChatGPT/OpenAI 登录；续跑要求本机 Codex 恰好是 0.148.0，而且 Codex 配置目录里有 `managed_config.toml`，布防时就会检查。Codex 的会话记录里没有结构化的限流证据，所以观测到模型受限才排队，账号各窗口都低于 100% 才续。
+- **Codex**：默认隐藏，打开「视图 › 显示 Codex」后出现额度磁贴，也可选为续跑供应商。它用 `%USERPROFILE%\.codex\auth.json` 里的官方 ChatGPT/OpenAI 登录；续跑要求本机 Codex 恰好是 0.148.0，而且 Codex 配置目录里有 `managed_config.toml`，开启续跑时就会检查。Codex 的会话记录里没有结构化的限流证据，所以观测到模型受限才排队，账号各窗口都低于 100% 才续。
 - **Codex、Cline、Qoder 的完成通知**：只发「跑完了」，默认隐藏，在「视图 › 显示其他通知源」里打开。Codex 的 hook 要在 Codex 里用 `/hooks` 信任一次，新开的会话才生效。
 - 额度核实不了就等着，绝不自动换供应商重跑。
 
@@ -252,11 +252,13 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 | 有效 | 已登录，访问令牌有效 | — |
 | 有效 · 账号未核实 | 还读不到一致的账号信息，续跑等待 | 打开一次 Claude Code，让它写入账号信息 |
 | 令牌待续期 | 访问令牌过期，登录仍有效 | 打开一次 Claude Code，或保持 Remote Control 连着 |
-| 即将到期 | 登录 3 天内到期 | 终端里运行 `claude` 后执行 `/login` |
-| 已过期 / 未登录 | 登录到期、被清空，或根本没登录 | 终端里运行 `claude` 后执行 `/login` |
-| 被服务端拒绝 | 额度接口拒绝了本机的登录（改过密码、被移出组织或在别处登出） | 终端里运行 `claude` 后执行 `/login` |
+| 即将到期 | 登录 3 天内到期 | 点「重新登录」（或终端里运行 `claude` 后执行 `/login`） |
+| 已过期 / 未登录 | 登录到期、被清空，或根本没登录 | 点「重新登录」（或终端里运行 `claude` 后执行 `/login`） |
+| 被服务端拒绝 | 额度接口拒绝了本机的登录（改过密码、被移出组织或在别处登出） | 点「重新登录」（或终端里运行 `claude` 后执行 `/login`） |
 | 凭据位置变化 | Claude Code 把登录挪进了 Windows 凭据管理器，AI Resume 读不到 | 额度保持未核实，续跑一直等待 |
 | 未核实 | 登录文件在，但这次没读出来（多半正被 Claude Code 改写） | 不用管，稍后自动重读 |
+
+「重新登录」会开一个控制台窗口运行 Claude Code 官方的 `claude auth login`，它会打开浏览器让你授权 Claude 订阅。面板每隔几秒重读一次登录，登录文件显示有效后自动刷新额度；窗口关了但没登录成功不算数。这个窗口由你自己关，AI Resume 不会替你关掉。
 
 设置了飞书收件人后，后台服务会在登录到期前 3 天、2 天、1 天、12 小时各提醒一次，过期时再提醒一次；登录被 Claude Code 清空的话，每天提醒一次，直到恢复。
 
@@ -265,7 +267,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 <details>
 <summary><b>什么时候会续跑</b></summary>
 
-布防后，每个项目各自判定，任何一项核实不了都只等待、绝不放行：
+开启续跑后，每个项目各自判定，任何一项核实不了都只等待、绝不放行：
 
 - **被打断了吗？** 会话记录的结尾必须是一次用量上限中断，而且这次中断还没续过。你已经自己在客户端里接着干了的，算完成（「已在客户端继续」）。
 - **它的模型额度恢复了吗？** 本次实时读数要显示 5 小时和 7 天窗口都低于 100%，而且约束这个模型的周额度没满。按模型的周额度只约束同一模型族（认不出模型族的按「有约束」处理）。
@@ -318,7 +320,7 @@ $w = "$env:LOCALAPPDATA\AI Resume\AiResume.Worker.exe"
 
 - 用新构建跑一次 `install`。它会把 Claude Code 的 hook 改写成带 `StopFailure` 的 exec form，把已启用的 OpenCode 通知迁到 2.x 目录插件，并删掉不再使用的 `claude-oauth-token.bin`。
 - 打开「飞书通知设置」，点「导入旧版凭据」，或者重新填写机器人凭据。`config.json` 里已有的收件人会沿用。
-- 解除布防后重新布防。Claude 账号身份现在取自 Claude Code 的账号记录，不再取自会轮换的访问令牌，所以 v2.1 的布防对不上了（被打断的项目会显示「账号已变化 · 重新布防」）；重新布防也会给每个项目固定模型。
+- 停止续跑后重新开启。Claude 账号身份现在取自 Claude Code 的账号记录，不再取自会轮换的访问令牌，所以 v2.1 的开启续跑对不上了（被打断的项目会显示「账号已变化 · 重新开启」）；重新开启续跑也会给每个项目固定模型。
 - AI Resume 不再管理 cc-connect，它的计划任务、npm 包和 `%USERPROFILE%\.cc-connect\` 都原样不动。不用了就自己删掉：那个目录里有明文密钥，记得一并吊销更换。
 - Codex、Cline、Qoder 的通知开关挪到了「视图 › 显示其他通知源」，原来开着的仍然开着。
 - DeepSeek 余额磁贴现在显示 OpenCode 那把密钥对应的账户；`DEEPSEEK_API_KEY` 只在 OpenCode 那边找不到密钥时兜底。
@@ -332,7 +334,7 @@ dotnet test csharp\AiResume.sln
 dotnet build csharp\AiResume.sln -c Release --no-restore -warnaserror
 ```
 
-测试只用临时状态、合成会话和注入的运行器：绝不续跑真实会话、不改真实项目、不发付费模型请求。部分用例要用 `PATH` 上的 Node.js 驱动界面的视图模型和 OpenCode 插件。`AiResume.Gui.exe --screenshot <png>` 用合成数据离屏渲染控制面（加 `--screenshot-unarmed` 得到未布防态），运行前先把 `AIRESUME_SHADOW_DIR` 指向一个临时目录，免得碰到真实的状态目录。
+测试只用临时状态、合成会话和注入的运行器：绝不续跑真实会话、不改真实项目、不发付费模型请求。部分用例要用 `PATH` 上的 Node.js 驱动界面的视图模型和 OpenCode 插件。`AiResume.Gui.exe --screenshot <png>` 用合成数据离屏渲染控制面（加 `--screenshot-unarmed` 得到未开启续跑态），运行前先把 `AIRESUME_SHADOW_DIR` 指向一个临时目录，免得碰到真实的状态目录。
 
 ## 文档
 

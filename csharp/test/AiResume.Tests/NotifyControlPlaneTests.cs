@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AiResume.Core;
 using AiResume.Secrets;
 using AiResume.Worker.Notifications;
 using AiResume.Worker.Products;
@@ -165,12 +166,14 @@ public sealed class NotifyControlPlaneTests
         var store = new ProductConfigStore(root);
         var control = new NotifyControlPlane(store, root, new FeishuBotCredentials(root), () => fake);
 
-        Assert.Throws<ArgumentException>(() => control.SetRecipient("not-an-open-id"));
-        NotifyChannelStatus status = control.SetRecipient(" ou_0123456789abcdef 0123456789abcdef ");
+        await Assert.ThrowsAsync<ArgumentException>(() => control.SetRecipientAsync("not-an-open-id", CancellationToken.None));
+        NotifyChannelStatus status = await control.SetRecipientAsync(" ou_0123456789abcdef 0123456789abcdef ", CancellationToken.None);
 
         Assert.Equal("ou_0123456789abcdef0123456789abcdef", store.Load().NotifyRecipientOpenId);
         Assert.True(status.RecipientSet);
         Assert.Equal("ou_0123…cdef", status.RecipientMasked);
+        // 保存时顺手从 lark-cli auth list 认出名字(与「识别」同一份录制形状)
+        Assert.Equal("测试用户", status.RecipientName);
         RecipientCandidates found = await control.DetectRecipientsAsync(CancellationToken.None);
         Assert.False(found.FilteredByApp);
         LarkUserCandidate user = Assert.Single(found.Users);
@@ -186,12 +189,44 @@ public sealed class NotifyControlPlaneTests
     }
 
     [Fact]
-    public void 设置在最近一次成功之后改过_成功记录不再作数()
+    public async Task 收件人名字只属于认出它的open_id_补认只在收件人没变时写入()
+    {
+        string root = TestTemp.NewDir("notify-recipient-name");
+        string fake = FakeLarkCli(root);
+        var store = new ProductConfigStore(root);
+        var control = new NotifyControlPlane(store, root, new FeishuBotCredentials(root), () => fake);
+
+        // 升级前保存的收件人:有 open_id、没有名字;补认一次,从 auth list 拿到名字并绑定这个 open_id
+        store.Update(config => config.NotifyRecipientOpenId = "ou_0123456789abcdef0123456789abcdef");
+        Assert.Null(control.Describe().RecipientName);
+        Assert.Equal("测试用户", (await control.ResolveRecipientNameAsync(CancellationToken.None)).RecipientName);
+        Assert.Equal("ou_0123456789abcdef0123456789abcdef", store.Load().NotifyRecipientLabel!.OpenId);
+
+        // 收件人经别的路径改成了别人:旧名字不再回给界面;auth list 里没有这个人,补认不写配置
+        store.Update(config => config.NotifyRecipientOpenId = "ou_fedcba9876543210fedcba9876543210");
+        Assert.Null(control.Describe().RecipientName);
+        Assert.Null((await control.ResolveRecipientNameAsync(CancellationToken.None)).RecipientName);
+        Assert.Equal("ou_0123456789abcdef0123456789abcdef", store.Load().NotifyRecipientLabel!.OpenId);
+
+        // 手动填一个认不出的 open_id 照样保存,不属于它的旧名字随之清掉
+        NotifyChannelStatus manual = await control.SetRecipientAsync("ou_fedcba9876543210fedcba9876543210", CancellationToken.None);
+        Assert.True(manual.RecipientSet);
+        Assert.Null(manual.RecipientName);
+        Assert.Null(store.Load().NotifyRecipientLabel);
+
+        // 没装 lark-cli 时认不出名字,也不挡保存
+        var offline = new NotifyControlPlane(store, root, new FeishuBotCredentials(root), () => null);
+        Assert.Null((await offline.SetRecipientAsync("ou_0123456789abcdef0123456789abcdef", CancellationToken.None)).RecipientName);
+        Assert.Equal("ou_0123456789abcdef0123456789abcdef", store.Load().NotifyRecipientOpenId);
+    }
+
+    [Fact]
+    public async Task 设置在最近一次成功之后改过_成功记录不再作数()
     {
         string root = TestTemp.NewDir("notify-settings");
         var store = new ProductConfigStore(root);
         var control = new NotifyControlPlane(store, root, new FeishuBotCredentials(root), () => null);
-        control.SetRecipient("ou_0123456789abcdef0123456789abcdef");
+        await control.SetRecipientAsync("ou_0123456789abcdef0123456789abcdef", CancellationToken.None);
         string fingerprint = NotifyFingerprint.Compute(new FeishuBotCredentials(root), "ou_0123456789abcdef0123456789abcdef", null);
         File.WriteAllText(control.HealthPath, JsonSerializer.Serialize(new DeliveryHealth
         {
@@ -199,8 +234,17 @@ public sealed class NotifyControlPlaneTests
         }));
 
         Assert.True(control.Describe().SettingsVerified);
-        control.SetRecipient("ou_fedcba9876543210fedcba9876543210");
+        // 显示名不进投递设置指纹:只补上名字,成功记录照旧作数。
+        store.Update(config => config.NotifyRecipientLabel = new NotifyRecipientLabel
+        {
+            OpenId = "ou_0123456789abcdef0123456789abcdef", Name = "张三", ObservedAtUtc = DateTimeOffset.UtcNow,
+        });
+        Assert.True(control.Describe().SettingsVerified);
+        await control.SetRecipientAsync("ou_fedcba9876543210fedcba9876543210", CancellationToken.None);
         Assert.False(control.Describe().SettingsVerified);
+        // 换了收件人:旧名字不能挂到新人身上
+        Assert.Null(control.Describe().RecipientName);
+        Assert.Null(store.Load().NotifyRecipientLabel);
     }
 
     [Fact]

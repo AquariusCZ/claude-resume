@@ -78,10 +78,11 @@ public static class NotifyClassifier
             // 发消息不该需要确认;真出现了就停下等人，绝不自动 --yes。
             result = NotifySendResult.ChannelFailure("confirmation_required");
         }
-        else if (type == "api" && subtype == "unknown" &&
+        else if ((type == "api" && subtype == "unknown" || type == "internal" && subtype == "storage") &&
                  (error?.ErrorMessage?.StartsWith("keychain ", StringComparison.Ordinal) ?? false))
         {
             // S4U 下 lark-cli 读不了自己的 DPAPI 钥匙串(message 不是稳定契约，只作兜底识别)。
+            // 1.0.81 报 api/unknown;1.0.95 起钥匙串失败统一包成 internal/storage(上游 internal/keychain/keychain.go 的 wrapError)。
             result = NotifySendResult.ChannelFailure("keychain_unavailable");
         }
         else if (subtype == "rate_limit" || code is 230020 or 99991400)
@@ -198,6 +199,8 @@ public sealed class LarkCliNotificationChannel
         "LARKSUITE_CLI_USER_ACCESS_TOKEN",
         "LARKSUITE_CLI_DEFAULT_AS",
         "LARKSUITE_CLI_AUTH_PROXY",
+        // 1.0.98 新增:令牌来源声明,同样只能由这里决定。
+        "LARKSUITE_CLI_TENANT_ACCESS_TOKEN_SOURCE",
     ];
 
     private readonly Func<string?> _resolveExecutable;
@@ -630,6 +633,8 @@ public sealed class LarkCliNotificationChannel
         environment["LARKSUITE_CLI_TENANT_ACCESS_TOKEN"] = tenantAccessToken;
         environment["LARKSUITE_CLI_BRAND"] = "feishu";
         environment["LARKSUITE_CLI_STRICT_MODE"] = "bot";
+        // 副本路径用自己的空配置目录,没有 profile 可选(钥匙串路径则照用户自己的设置)。
+        environment["LARKSUITE_CLI_PROFILE"] = null;
         if (configDirectory is not null)
         {
             environment["LARKSUITE_CLI_CONFIG_DIR"] = configDirectory;

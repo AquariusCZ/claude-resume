@@ -9,9 +9,9 @@ namespace AiResume.Tests;
 
 /// <summary>
 /// Claude Code 通知的三条新规则(2026-11-02):不落盘的会话不发、同一会话同一限额周期只提醒一次(同时待发的合成一条)、
-/// 续跑句按投递那一刻的布防快照说。事实一律经假 <see cref="INotifyFacts"/> 注入,不读真实 ~/.claude,不发网络请求。
+/// 续跑句按投递那一刻的续跑快照说。事实一律经假 <see cref="INotifyFacts"/> 注入,不读真实 ~/.claude,不发网络请求。
 /// 背景:第三方用量监视器每 8 小时以 --no-session-persistence 拉起 claude 刷新令牌,周额度用完的两天里
-/// 每次都触发 StopFailure,飞书收到一串「Default Project 因用量上限中断…会按布防自动续跑」,而当时根本没布防。
+/// 每次都触发 StopFailure,飞书收到一串「Default Project 因用量上限中断…会按布防自动续跑」,而当时根本没开启续跑。
 /// </summary>
 public sealed class LimitNotificationTests
 {
@@ -57,6 +57,29 @@ public sealed class LimitNotificationTests
     }
 
     [Fact]
+    public async Task 合成一条的限额中断卡住时只算一条待发()
+    {
+        string dir = TestTemp.NewDir("notify-cycle-overdue");
+        string events = Path.Combine(dir, "events");
+        DateTimeOffset resets = Now.AddDays(2);
+        var facts = new FakeFacts { Arm = NotArmed };
+        facts.Limits[@"C:\t\a.jsonl"] = new LimitFacts("seven_day", resets, "claude-opus-5-5");
+        facts.Limits[@"C:\t\b.jsonl"] = new LimitFacts("seven_day", resets, "claude-opus-5-5");
+        Write(events, "2100000000000001", "ledger-api", Now.AddMinutes(-4), "sa", kind: "failure", error: "rate_limit", transcript: @"C:\t\a.jsonl");
+        Write(events, "2100000000000002", "atlas-docs", Now.AddMinutes(-3), "sb", kind: "failure", error: "rate_limit", transcript: @"C:\t\b.jsonl");
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.ChannelFailure("network")),
+            () => Now, sendSpacing: TimeSpan.Zero, facts: facts);
+
+        NotifySweepResult result = await notifier.SweepAsync("ou_test");
+
+        Assert.Contains(result.Items, i => i.EventId == "2100000000000002" && i.Detail == "limit_group");
+        DeliveryHealth health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal(2, health.Backlog);
+        Assert.Equal(1, health.Overdue);
+    }
+
+    [Fact]
     public async Task 同一会话同一限额周期只提醒一次_同时撞上的合成一条_别的会话撞上同周期照样提醒()
     {
         string dir = TestTemp.NewDir("notify-cycle");
@@ -79,7 +102,7 @@ public sealed class LimitNotificationTests
             "⏸️ 2 个会话被用量上限打断:AI Resume、月会PPT\n" +
             $"Claude Code · Opus 5.5 · {Local(Now.AddSeconds(-60))}\n" +
             $"周额度已用完,预计 {Moment(resets, Now)} 重置\n" +
-            "AI Resume 未布防,不会自动续跑;额度恢复后在原会话或手机远程里继续",
+            "AI Resume 未开启续跑;额度恢复后在原会话或手机远程里继续",
             text);
         Assert.Contains(result.Items, i => i.EventId == "2000000000000002" && i.Outcome == NotifyOutcome.Superseded && i.Detail == "merged");
         Assert.Empty(Directory.GetFiles(events, "*.json"));
@@ -97,7 +120,7 @@ public sealed class LimitNotificationTests
         Assert.Contains(result.Items, i => i.EventId == "2000000000000003" && i.Outcome == NotifyOutcome.Suppressed && i.Detail == "same_limit_cycle");
         Assert.Equal("2000000000000004", sent[1].Key);
         Assert.StartsWith("⏸️ 专利 被用量上限打断\n", sent[1].Text, StringComparison.Ordinal);
-        Assert.EndsWith("AI Resume 未布防,不会自动续跑;Claude Code 也不会自己继续;额度恢复后在原会话或手机远程里继续", sent[1].Text, StringComparison.Ordinal);
+        Assert.EndsWith("AI Resume 未开启续跑;Claude Code 也不会自己继续;额度恢复后在原会话或手机远程里继续", sent[1].Text, StringComparison.Ordinal);
         Assert.Contains(result.Items, i => i.EventId == "2000000000000005" && i.Outcome == NotifyOutcome.Superseded && i.Detail == "merged");
         Assert.Empty(Directory.GetFiles(events, "*.json"));
 
@@ -239,31 +262,31 @@ public sealed class LimitNotificationTests
         Assert.StartsWith("⏸️ c-proj 被用量上限打断\n", sent[1].Text, StringComparison.Ordinal);
     }
 
-    private const string WillResume = "已布防:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续";
-    private const string NeedsRearm = "AI Resume 要重新布防才会续跑它;在控制面解除并重新布防";
-    private const string Unverified = "AI Resume 布防状态未核实,不确定会不会自动续跑";
+    private const string WillResume = "已开启续跑:额度恢复后 AI Resume 会续跑它;会话还开着的话 AI Resume 不插手,关掉后才续";
+    private const string NeedsRearm = "AI Resume 要重新开启续跑,现在不会续跑它;在控制面停止续跑再重新开启";
+    private const string Unverified = "AI Resume 续跑状态未核实,不确定会不会自动续跑";
 
     public static TheoryData<string, string> Outlooks => new()
     {
         { "unknown", Unverified },
         { "throws", Unverified },
         { "stalled", Unverified },
-        { "not-armed", "AI Resume 未布防,不会自动续跑;额度恢复后在原会话或手机远程里继续" },
+        { "not-armed", "AI Resume 未开启续跑;额度恢复后在原会话或手机远程里继续" },
         { "bound", WillResume },
-        { "bound-handled-once", "一次性布防这一轮已处理过它,AI Resume 不会再续跑;额度恢复后在原会话或手机远程里继续" },
+        { "bound-handled-once", "一次性模式下这一轮已处理过它,AI Resume 不会再续跑;额度恢复后在原会话或手机远程里继续" },
         { "bound-handled-continuous", WillResume },
-        { "other-session", "AI Resume 布防的是这个项目的另一个会话,不会续跑这一个;额度恢复后在原会话或手机远程里继续" },
-        { "not-in-scope", "不在 AI Resume 布防范围,不会自动续跑;额度恢复后在原会话或手机远程里继续" },
-        { "stopped", "AI Resume 本轮布防已停止,不会再自动续跑;检查后在控制面解除并重新布防" },
+        { "other-session", "AI Resume 续跑绑定的是这个项目的另一个会话,不会续跑这一个;额度恢复后在原会话或手机远程里继续" },
+        { "not-in-scope", "不在 AI Resume 的续跑范围内,不会自动续跑;额度恢复后在原会话或手机远程里继续" },
+        { "stopped", "AI Resume 本轮不再续跑;检查后在控制面停止续跑再重新开启" },
         { "rearm", NeedsRearm },
         { "project-rearm", NeedsRearm },
         { "legacy-unbound", NeedsRearm },
-        { "login", "已布防,但 AI Resume 读不到 Claude 登录,恢复前不会续跑它;在终端运行 claude 并执行 /login" },
+        { "login", "已开启续跑,但 AI Resume 读不到 Claude 登录,恢复前不会续跑它;在终端运行 claude 并执行 /login" },
     };
 
     [Theory]
     [MemberData(nameof(Outlooks))]
-    public async Task 续跑句按投递时的布防快照说_引擎只会一直等的就不说会续跑(string arm, string expected)
+    public async Task 续跑句按投递时的续跑快照说_引擎只会一直等的就不说会续跑(string arm, string expected)
     {
         string dir = TestTemp.NewDir("notify-outlook");
         string events = Path.Combine(dir, "events");
@@ -325,7 +348,7 @@ public sealed class LimitNotificationTests
         (string key, string text) = Assert.Single(sent);
         Assert.Equal("6000000000000001", key);
         Assert.StartsWith("⏸️ ledger-api 被用量上限打断\n", text, StringComparison.Ordinal);
-        Assert.EndsWith("已布防:额度恢复后 AI Resume 会续跑它;Claude Code 不会自己继续,会话还开着的话要先关掉", text, StringComparison.Ordinal);
+        Assert.EndsWith("已开启续跑:额度恢复后 AI Resume 会续跑它;Claude Code 不会自己继续,会话还开着的话要先关掉", text, StringComparison.Ordinal);
 
         // 另一个会话只收到「不会自己继续」(StopFailure 已在别处处理过):仍按限额模板说,不再是「自动继续未开启」。
         now = Now.AddHours(1);
@@ -336,7 +359,7 @@ public sealed class LimitNotificationTests
         await notifier.SweepAsync("ou_test");
         Assert.Equal(2, sent.Count);
         Assert.StartsWith("⏸️ atlas-docs 被用量上限打断\n", sent[1].Text, StringComparison.Ordinal);
-        Assert.EndsWith("AI Resume 未布防,不会自动续跑;Claude Code 也不会自己继续;额度恢复后在原会话或手机远程里继续", sent[1].Text, StringComparison.Ordinal);
+        Assert.EndsWith("AI Resume 未开启续跑;Claude Code 也不会自己继续;额度恢复后在原会话或手机远程里继续", sent[1].Text, StringComparison.Ordinal);
         Assert.DoesNotContain("自动继续未开启", sent[1].Text);
     }
 
@@ -361,7 +384,7 @@ public sealed class LimitNotificationTests
         Assert.Equal("⏸️ 2 个会话被用量上限打断:ledger-api、专利", lines[0]);
         Assert.Equal($"Claude Code · {Local(Now.AddSeconds(-50))}", lines[1]);
         Assert.Equal("· ledger-api「v2.2 收尾」:额度恢复后会自动续跑(开着的话关掉后才续)", lines[3]);
-        Assert.Equal("· 专利:不在布防范围,不会自动续跑", lines[4]);
+        Assert.Equal("· 专利:不在续跑范围,不会自动续跑", lines[4]);
         Assert.Equal("不会自动续跑的会话,额度恢复后在原会话或手机远程里继续", lines[5]);
     }
 
@@ -476,7 +499,7 @@ public sealed class LimitNotificationTests
     [InlineData("exit-null", "⚠️ ledger-api 自动续跑未确认完成", "这一轮不会再自动续跑")]
     [InlineData("limited-side-effects", "⚠️ ledger-api 自动续跑未确认完成(撞限前已有操作)", "这一轮不会再自动续跑")]
     [InlineData("exit-3", "⚠️ ledger-api 自动续跑未确认完成(进程异常退出)", "这一轮不会再自动续跑")]
-    [InlineData("stopped", "⏹️ ledger-api 自动续跑已中止", "需要时重新布防")]
+    [InlineData("stopped", "⏹️ ledger-api 自动续跑已中止", "需要时重新开启续跑")]
     [InlineData("cancel-pending", "⚠️ ledger-api 自动续跑正在终止,进程还没退出", "确认进程退出前不会启动新的续跑")]
     public async Task 续跑没成的提醒用界面同一套说法_不露原始状态码(string detail, string heading, string advice)
     {
@@ -651,7 +674,7 @@ public sealed class NotifyFactsTests
     }
 
     [Fact]
-    public void 布防快照_配置坏了或已布防却读不出状态库都算未核实()
+    public void 续跑快照_配置坏了或已开启续跑却读不出状态库都算未核实()
     {
         string shadow = TestTemp.NewDir("facts-arm");
         var facts = new NotifyFacts(shadow, TestTemp.NewPath("facts-claude"), accounts: _ => Account("acct-1"));
@@ -667,7 +690,7 @@ public sealed class NotifyFactsTests
         WriteConfig(config, Armed());
         Assert.Null(facts.ReadArm());
 
-        // 已布防却 enabled=false:引擎不续,按本轮已停止说。
+        // 已开启续跑却 enabled=false:引擎不续,按本轮已停止说。
         ProductConfig disabled = Armed();
         disabled.Enabled = false;
         WriteConfig(config, disabled);
@@ -677,7 +700,7 @@ public sealed class NotifyFactsTests
     }
 
     [Fact]
-    public void 布防快照_本轮结论与引擎会一直等的原因()
+    public void 续跑快照_本轮结论与引擎会一直等的原因()
     {
         string shadow = TestTemp.NewDir("facts-hold");
         string config = Path.Combine(shadow, "config.json");
@@ -706,7 +729,7 @@ public sealed class NotifyFactsTests
             Assert.True(project.Handled);
             Assert.False(project.NeedsRearm);
 
-            // 账号身份变了 / 供应商不在了:要重新布防。读不出身份(令牌待续期)只是等待。
+            // 账号身份变了 / 供应商不在了:要重新开启续跑。读不出身份(令牌待续期)只是等待。
             account = Account("acct-2");
             Assert.Equal(ArmSnapshot.HoldRearm, facts.ReadArm()!.Hold);
             account = null;
@@ -717,14 +740,14 @@ public sealed class NotifyFactsTests
             Assert.Equal(ArmSnapshot.HoldLogin, facts.ReadArm()!.Hold);
             account = Account("acct-1");
 
-            // 布防没有固定目标(旧配置):要重新布防。
+            // 续跑周期没有固定目标(旧配置):要重新开启续跑。
             ProductConfig legacy = Armed();
             legacy.ResumeTarget = null;
             WriteConfig(config, legacy);
             Assert.Equal(ArmSnapshot.HoldRearm, facts.ReadArm()!.Hold);
             WriteConfig(config, Armed());
 
-            // 引擎已判这个项目要重新布防(账号变化);或续跑监视很久没探过额度。
+            // 引擎已判这个项目要重新开启续跑(账号变化);或续跑监视很久没探过额度。
             state.ProjectNotes = new Dictionary<string, ProjectNote> { [@"C:\work\ledger-api"] = new() { Reason = "quota:provider-changed" } };
             store.Save(state);
             Assert.True(Assert.Single(facts.ReadArm()!.Projects).NeedsRearm);

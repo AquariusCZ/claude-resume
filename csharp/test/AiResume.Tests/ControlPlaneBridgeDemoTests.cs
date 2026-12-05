@@ -11,12 +11,14 @@ public sealed class ControlPlaneBridgeDemoTests
     [InlineData("quota.get")]
     [InlineData("providers.catalog")]
     [InlineData("claude.login.status")]
+    [InlineData("claude.login.open")]
     [InlineData("arm.get")]
     [InlineData("arm.preview")]
     [InlineData("notifications.list")]
     [InlineData("notify.channel")]
     [InlineData("notify.check")]
     [InlineData("notify.recipient.detect")]
+    [InlineData("notify.recipient.resolve")]
     [InlineData("app.info")]
     [InlineData("budget.get")]
     [InlineData("budget.setMode")]
@@ -30,6 +32,30 @@ public sealed class ControlPlaneBridgeDemoTests
         Assert.DoesNotContain(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), response,
             StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(".error", response, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task 截图模式点重新登录不启动任何进程()
+    {
+        int launches = 0, resolves = 0;
+        var launcher = new ClaudeLoginLauncher(
+            launch: _ => { launches++; return null; },
+            resolveExecutable: () => { resolves++; return @"D:\Demo\claude.exe"; });
+        var bridge = new ControlPlaneBridge(demoMode: true, loginLauncher: launcher);
+
+        string response = await bridge.HandleAsync(
+            """{"id":"demo-login","type":"claude.login.open"}""",
+            CancellationToken.None);
+
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.Equal("claude.login.open.result", document.RootElement.GetProperty("type").GetString());
+        JsonElement payload = document.RootElement.GetProperty("payload");
+        Assert.False(payload.GetProperty("started").GetBoolean());
+        Assert.False(payload.GetProperty("alreadyRunning").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(payload.GetProperty("problem").GetString()));
+        Assert.Equal("none", payload.GetProperty("loginFlow").GetProperty("state").GetString());
+        Assert.Equal(0, launches);
+        Assert.Equal(0, resolves);
     }
 
     [Fact]
@@ -51,7 +77,7 @@ public sealed class ControlPlaneBridgeDemoTests
     }
 
     [Fact]
-    public async Task 截图模式布防状态包含可显示语义()
+    public async Task 截图模式续跑状态包含可显示语义()
     {
         var bridge = new ControlPlaneBridge(demoMode: true);
 

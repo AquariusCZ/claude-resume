@@ -485,16 +485,58 @@ public static class InstallCommand
     /// <summary>
     /// 安装会先停止旧副本以释放文件锁,所以复制完成后必须立即启动新 Worker。
     /// 只创建开机启动快捷方式意味着本次登录余下时间都没有通知消费者。
+    ///
+    /// Worker 不能挂在调用者身上:从 Claude 桌面会话里 install 时,直接启动的 Worker 与调用者同在桌面端的作业里,
+    /// 应用自更新一重启就被一起带走,之后没人再拉它(2026-11-03 实证,11:40 桌面端升级重启,Worker 同时消失,
+    /// 直到下次登录都不会回来)。所以依次试:计划任务(与开机同一条路径,失败自动重启)→ 经 WMI 脱离调用者启动
+    /// → 最后才退回直接启动。
     /// </summary>
+    /// <param name="startAndProbe">测试注入直接启动;注入时不碰真实的计划任务与 WMI。</param>
+    /// <param name="startViaTask">测试注入;null 时任务确实在管这份 Worker 才走计划任务。</param>
+    /// <param name="startDetached">测试注入;null 时经 WMI 启动并核验 PID。</param>
     public static bool StartInstalledWorker(
         string workerExe,
         string workingDirectory,
-        Func<ProcessStartInfo, bool>? startAndProbe = null)
+        Func<ProcessStartInfo, bool>? startAndProbe = null,
+        Func<string, bool>? startViaTask = null,
+        Func<string, string, bool>? startDetached = null)
     {
         if (!File.Exists(workerExe))
         {
             Console.Error.WriteLine($"警告:找不到 Worker {workerExe}");
             return false;
+        }
+
+        try
+        {
+            bool started = startViaTask is not null
+                ? startViaTask(workerExe)
+                : startAndProbe is null && WorkerAutostart.IsScheduledTaskManagingAutostart(workerExe) && StartViaScheduledTask(workerExe);
+            if (started)
+            {
+                Console.WriteLine("后台服务(Worker)已由计划任务启动");
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"注意:经计划任务启动后台服务(Worker)失败({ex.Message})");
+        }
+
+        try
+        {
+            bool started = startDetached is not null
+                ? startDetached(workerExe, workingDirectory)
+                : startAndProbe is null && StartDetached(workerExe, workingDirectory);
+            if (started)
+            {
+                Console.WriteLine("后台服务(Worker)已启动(独立于本次安装的调用者)");
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"注意:经 WMI 启动后台服务(Worker)失败({ex.Message}),改为直接启动");
         }
 
         var psi = new ProcessStartInfo(workerExe)
@@ -518,6 +560,101 @@ public static class InstallCommand
             return false;
         }
     }
+
+    private static bool StartViaScheduledTask(string workerExe)
+    {
+        // 与直接启动同一条底线:启动前已有 Worker 应答,就不能把它当成这次拉起的新实例。
+        if (CanPingWorker(TimeSpan.FromMilliseconds(250)))
+        {
+            Console.Error.WriteLine("注意:拉起之前已有 Worker 应答,不经计划任务启动");
+            return false;
+        }
+
+        DateTimeOffset requestedAt = DateTimeOffset.UtcNow;
+        if (!WorkerAutostart.RunScheduledTaskInstance())
+        {
+            Console.Error.WriteLine("注意:schtasks /Run 没有成功,改为直接启动");
+            return false;
+        }
+
+        // 任务启动的进程拿不到 PID(会话 0 的进程连路径都查不出),由它经 Named Pipe 自报身份。
+        // 不多等:schtasks /End 杀掉真在跑的实例之后,任务约 6-7 分钟内会静默丢弃按需启动(/Run 照样返回成功,2026-11-03 实测)。
+        bool ready = WaitForWorkerReady(
+            () => false,
+            () => IsWorkerStartedAfter(workerExe, requestedAt),
+            maxAttempts: 16,
+            pause: () => Thread.Sleep(250));
+        if (!ready)
+        {
+            Console.Error.WriteLine("注意:计划任务这次没有拉起 Worker(刚结束过运行实例时任务会丢弃按需启动),改用独立进程启动;下次登录仍由计划任务接管");
+        }
+
+        return ready;
+    }
+
+    /// <summary>经 WMI 启动:进程由 WMI 服务创建,不继承调用者的作业与环境(环境是用户登录时的那一份),PID 可以精确核验。</summary>
+    private static bool StartDetached(string workerExe, string workingDirectory)
+    {
+        if (CanPingWorker(TimeSpan.FromMilliseconds(250)))
+        {
+            return false;
+        }
+
+        int? pid = WorkerAutostart.CreateDetachedProcess(workerExe, workingDirectory);
+        if (pid is not { } processId)
+        {
+            Console.Error.WriteLine("注意:经 WMI 没能创建后台服务进程,改为直接启动");
+            return false;
+        }
+
+        bool ready = WaitForWorkerReady(
+            () => !IsProcessAlive(processId),
+            () => CanPingWorker(TimeSpan.FromMilliseconds(300), processId),
+            maxAttempts: 30,
+            pause: () => Thread.Sleep(100));
+        if (!ready)
+        {
+            Console.Error.WriteLine($"注意:经 WMI 创建的后台服务进程({processId})没有通过就绪核验,改为直接启动");
+        }
+
+        return ready;
+    }
+
+    private static bool IsProcessAlive(int processId)
+    {
+        try
+        {
+            using Process process = Process.GetProcessById(processId);
+            return !process.HasExited;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsWorkerStartedAfter(string workerExe, DateTimeOffset requestedAt)
+    {
+        try
+        {
+            using var client = new PipeClient(PipeNaming.CurrentUserPipeName, TimeSpan.FromMilliseconds(300));
+            return MatchesStartedWorker(client.PingIdentityAsync(CancellationToken.None).GetAwaiter().GetResult(), workerExe, requestedAt);
+        }
+        catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 应答的是不是这次经计划任务拉起的那一份:协议版本一致、路径就是安装目录里的 Worker、启动时间不早于这次请求。
+    /// 回滚时拉起的旧版 Worker 不自报路径与时间,此时只能靠「拉起之前没有 Worker 应答」这一条前提。
+    /// </summary>
+    public static bool MatchesStartedWorker(WorkerPingInfo? ping, string workerExe, DateTimeOffset requestedAt)
+        => MatchesWorkerIdentity(ping, null) &&
+           (ping!.ExecutablePath is null || string.Equals(Path.GetFullPath(ping.ExecutablePath), Path.GetFullPath(workerExe), StringComparison.OrdinalIgnoreCase)) &&
+           // 同一台机器的时钟;留一点余量给时间戳精度。
+           (ping.StartedAtUnixMs is null || ping.StartedAtUnixMs >= requestedAt.AddSeconds(-2).ToUnixTimeMilliseconds());
 
     private static bool StartAndProbe(ProcessStartInfo psi)
     {

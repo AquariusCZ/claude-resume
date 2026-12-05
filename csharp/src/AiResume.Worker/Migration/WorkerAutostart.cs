@@ -168,6 +168,57 @@ public static class WorkerAutostart
         }
     }
 
+    /// <summary>
+    /// 让计划任务拉起一个实例(<c>schtasks /Run</c>,与 <c>/End</c> 一样由任务属主执行,不需要提权)。
+    /// 这样启动的 Worker 与开机时同一条路径:环境干净、不在调用者的进程树与作业里、失败由任务自动重启。
+    /// 返回 true 只说明任务接受了请求;是否真的就绪由调用方经 Named Pipe 核验。
+    /// </summary>
+    public static bool RunScheduledTaskInstance(
+        Func<string, string, (int ExitCode, string Output, string Error)>? run = null)
+    {
+        run ??= RunProcess;
+        try
+        {
+            (int exitCode, _, _) = run("schtasks.exe", $"/Run /TN \"{TaskName}\"");
+            return exitCode == 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 经 WMI(<c>Win32_Process.Create</c>)创建隐藏窗口的进程,返回 PID;失败返回 null。
+    /// 进程由 WMI 服务创建,所以不在调用者的作业里,环境也是用户登录时的那一份,而不是调用者的。
+    /// 用 Windows PowerShell 的 CIM 命令调用(系统自带,不必为此多带一个 System.Management)。
+    /// 路径经单引号转义后写进脚本,脚本走 -EncodedCommand,不经任何一层命令行引号解析。
+    /// </summary>
+    public static int? CreateDetachedProcess(
+        string executable,
+        string workingDirectory,
+        Func<string, string, (int ExitCode, string Output, string Error)>? run = null)
+    {
+        run ??= RunProcess;
+        static string Quote(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+        string commandLine = "\"" + executable + "\"";
+        string script =
+            "$si = New-CimInstance -Namespace root/cimv2 -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 };" +
+            "$r = Invoke-CimMethod -Namespace root/cimv2 -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = " + Quote(commandLine) +
+            "; CurrentDirectory = " + Quote(workingDirectory) + "; ProcessStartupInformation = [ciminstance]$si };" +
+            "if ($r.ReturnValue -eq 0) { [Console]::Out.Write($r.ProcessId) } else { exit 1 }";
+        string encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+        try
+        {
+            (int exitCode, string output, _) = run("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded);
+            return exitCode == 0 && int.TryParse(output.Trim(), out int pid) && pid > 0 ? pid : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>计划任务名。与 <c>scripts/register-autostart.ps1</c> 保持一致。</summary>
     public const string TaskName = "AI Resume 续跑引擎";
 
@@ -182,9 +233,10 @@ public static class WorkerAutostart
             CreateNoWindow = true,
         };
         using System.Diagnostics.Process process = System.Diagnostics.Process.Start(psi)!;
-        string output = process.StandardOutput.ReadToEnd();
-        string error = process.StandardError.ReadToEnd();
-        if (!process.WaitForExit(15000))
+        // 先开始读再等退出:子进程卡住时同步 ReadToEnd 会一直等,超时形同虚设,install 带着已停的 Worker 和安装锁死等。
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(30000))
         {
             try
             {
@@ -194,10 +246,12 @@ public static class WorkerAutostart
             {
             }
 
-            return (-1, output, "schtasks 执行超时");
+            return (-1, string.Empty, fileName + " 执行超时");
         }
 
-        return (process.ExitCode, output, error);
+        // 留一点时间读完:退出之后管道里可能还有没读到的尾巴。
+        Task.WaitAll([output, error], TimeSpan.FromSeconds(2));
+        return (process.ExitCode, output.IsCompleted ? output.Result : string.Empty, error.IsCompleted ? error.Result : string.Empty);
     }
 
     /// <summary>

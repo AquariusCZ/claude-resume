@@ -278,7 +278,7 @@ public sealed class ProjectResumeFactsTests
         ResumeBindingService.ResolveProjectModel("a", null, "claude-retired-4", catalog, target, warnings);
         Assert.Contains("不在当前目录", Assert.Single(warnings));
 
-        // 手选的认不出模型族:拒绝布防。
+        // 手选的认不出模型族:拒绝开启续跑。
         Assert.Throws<InvalidOperationException>(() =>
             ResumeBindingService.ResolveProjectModel("a", "mystery-model-1", null, catalog, target, new List<string>()));
     }

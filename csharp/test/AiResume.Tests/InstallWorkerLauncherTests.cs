@@ -62,6 +62,72 @@ public sealed class InstallWorkerLauncherTests
     }
 
     [Fact]
+    public void StartInstalledWorker_任务路径走得通就不直接启动()
+    {
+        string root = TestTemp.NewDir("installed-worker-task");
+        string worker = Path.Combine(root, "AiResume.Worker.exe");
+        File.WriteAllBytes(worker, []);
+        string? viaTask = null;
+        bool direct = false;
+
+        bool ok = InstallCommand.StartInstalledWorker(worker, root,
+            startAndProbe: _ => { direct = true; return true; },
+            startViaTask: exe => { viaTask = exe; return true; },
+            startDetached: (_, _) => throw new InvalidOperationException("任务走通了就不该再试 WMI"));
+
+        Assert.True(ok);
+        Assert.Equal(worker, viaTask);
+        Assert.False(direct);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StartInstalledWorker_任务走不通时脱离调用者启动_都不行才直接启动(bool throws)
+    {
+        string root = TestTemp.NewDir("installed-worker-fallback");
+        string worker = Path.Combine(root, "AiResume.Worker.exe");
+        File.WriteAllBytes(worker, []);
+        var order = new List<string>();
+        bool Fail(string step) { order.Add(step); return throws ? throw new InvalidOperationException(step + " 不可用") : false; }
+
+        // 任务走不通:脱离调用者启动成功就到此为止
+        Assert.True(InstallCommand.StartInstalledWorker(worker, root,
+            startAndProbe: _ => { order.Add("direct"); return true; },
+            startViaTask: _ => Fail("task"),
+            startDetached: (exe, dir) => { order.Add("detached"); Assert.Equal(worker, exe); Assert.Equal(root, dir); return true; }));
+        Assert.Equal(["task", "detached"], order);
+
+        // 都不行才直接启动
+        order.Clear();
+        Assert.True(InstallCommand.StartInstalledWorker(worker, root,
+            startAndProbe: _ => { order.Add("direct"); return true; },
+            startViaTask: _ => Fail("task"),
+            startDetached: (_, _) => Fail("detached")));
+        Assert.Equal(["task", "detached", "direct"], order);
+    }
+
+    [Fact]
+    public void MatchesStartedWorker_只认这次拉起的那一份()
+    {
+        DateTimeOffset requestedAt = new(2026, 11, 3, 16, 50, 0, TimeSpan.Zero);
+        long justAfter = requestedAt.AddSeconds(1).ToUnixTimeMilliseconds();
+        const string exe = @"C:\Users\u\AppData\Local\AI Resume\AiResume.Worker.exe";
+        WorkerPingInfo Ping(string? path, long? started, string? version = null) =>
+            new(version ?? PipeProtocol.Version, 42, path, started);
+
+        // 路径一致(不分大小写)且启动时间不早于这次请求
+        Assert.True(InstallCommand.MatchesStartedWorker(Ping(exe.ToUpperInvariant(), justAfter), exe, requestedAt));
+        // 别的目录里的 Worker、这次请求之前就在跑的 Worker、协议版本不对、没有应答:都不算
+        Assert.False(InstallCommand.MatchesStartedWorker(Ping(@"D:\dev\AiResume.Worker.exe", justAfter), exe, requestedAt));
+        Assert.False(InstallCommand.MatchesStartedWorker(Ping(exe, requestedAt.AddMinutes(-5).ToUnixTimeMilliseconds()), exe, requestedAt));
+        Assert.False(InstallCommand.MatchesStartedWorker(Ping(exe, justAfter, "old"), exe, requestedAt));
+        Assert.False(InstallCommand.MatchesStartedWorker(null, exe, requestedAt));
+        // 回滚拉起的旧版 Worker 不自报路径与时间:只能靠「拉起之前没有 Worker 应答」这条前提
+        Assert.True(InstallCommand.MatchesStartedWorker(Ping(null, null), exe, requestedAt));
+    }
+
+    [Fact]
     public void WaitForWorkerReady_DoesNotAcceptProcessLivenessWithoutPipePong()
     {
         int pauses = 0;

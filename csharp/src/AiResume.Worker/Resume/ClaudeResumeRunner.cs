@@ -22,6 +22,11 @@ public sealed record ResumeRunResult
     public int? ExitCode { get; init; }
 
     /// <summary>
+    /// 判成协议异常时第一个没见过的输出类型(净化过,只留 [a-z_])。输出文件随后就删,不留它就只剩一个 exit-null,无从查起。
+    /// </summary>
+    public string? UnknownOutputType { get; init; }
+
+    /// <summary>
     /// **观察事实,不是判定**:输出中出现过限流状态标记。
     /// 一次成功的运行也可能在正文里谈论限流,此时 <see cref="Limited"/> 为 true 而
     /// <see cref="Status"/> 为 success。诊断用,不得据此推断结论。
@@ -168,7 +173,7 @@ public sealed class ClaudeResumeRunner : IClaudeResumeRunner
         string tmpErr = Path.Combine(Path.GetTempPath(), "ccu-resume-" + Guid.NewGuid().ToString("N") + ".err");
         RunId runId = RunId.New();
 
-        // 项目级模型优先;旧配置没有项目模型时，执行计划已核验 ResumeModel 等于布防目标的默认模型。
+        // 项目级模型优先;旧配置没有项目模型时，执行计划已核验 ResumeModel 等于续跑目标的默认模型。
         string expectedModel = project.ModelId is { Length: > 0 } projectModel ? projectModel : config.ResumeModel;
         try
         {
@@ -301,6 +306,7 @@ public sealed class ClaudeResumeRunner : IClaudeResumeRunner
 
             bool actualModelMatched = plan is null;
             bool invalidProtocol = false;
+            string? unknownType = null;
             int initCount = 0, resultCount = 0;
             if (plan is not null)
             {
@@ -318,7 +324,15 @@ public sealed class ClaudeResumeRunner : IClaudeResumeRunner
                             invalidProtocol |= !actualModelMatched;
                         }
                         if (type == "result") invalidProtocol |= ++resultCount != 1 || initCount != 1;
-                        if (type is not ("system" or "assistant" or "user" or "result" or "rate_limit_event" or "stream_event")) invalidProtocol = true;
+                        // tool_progress:长时间运行的工具每隔一段时间报一次心跳(2.1.300 起,heartbeat:true,与 CLAUDE_CODE_REMOTE 无关);
+                        // tool_use_summary:工具调用摘要。两者都只是进度信息,不改变唯一的 init/result,不能把成功的续跑判成协议异常。
+                        // 其余没见过的类型(包括要外部应答的 control_request)照旧按协议异常处理。
+                        if (type is not ("system" or "assistant" or "user" or "result" or "rate_limit_event" or "stream_event"
+                            or "tool_progress" or "tool_use_summary"))
+                        {
+                            invalidProtocol = true;
+                            unknownType ??= new string((type ?? "null").Where(c => c is (>= 'a' and <= 'z') or '_').Take(40).ToArray());
+                        }
                     }
                     catch (Exception) { invalidProtocol = true; }
                 }
@@ -349,6 +363,7 @@ public sealed class ClaudeResumeRunner : IClaudeResumeRunner
 
             return result with
             {
+                UnknownOutputType = unknownType,
                 Status = status,
                 ResultOk = success,
                 Limited = evidence.Limited,

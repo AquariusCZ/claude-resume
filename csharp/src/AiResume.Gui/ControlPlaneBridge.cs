@@ -52,6 +52,7 @@ public sealed class ControlPlaneBridge
     private readonly Func<string, IReadOnlyList<string>, IReadOnlyList<ProjectPreview>> _resumePreview;
     private readonly NotifyControlPlane _notify;
     private readonly BudgetGateControl _budget;
+    private readonly ClaudeLoginLauncher _loginLauncher;
 
     public ControlPlaneBridge(
         ProjectCatalog? catalog = null,
@@ -73,7 +74,8 @@ public sealed class ControlPlaneBridge
         Func<string, IReadOnlyList<string>, IReadOnlyList<ProjectPreview>>? resumePreview = null,
         NotifyControlPlane? notifyControl = null,
         Func<bool>? workerPing = null,
-        BudgetGateControl? budgetGate = null)
+        BudgetGateControl? budgetGate = null,
+        ClaudeLoginLauncher? loginLauncher = null)
     {
         _demoMode = demoMode;
         // 选目录必须回到 UI 线程弹原生对话框,由宿主窗口注入;测试注入替身,不弹窗。
@@ -99,7 +101,7 @@ public sealed class ControlPlaneBridge
         var binding = new ResumeBindingService(providers);
         _resumeBinding = resumeBinding ?? binding.BindAsync;
         _resumePreview = resumePreview ?? binding.Preview;
-        // 与 Worker 的续跑引擎读写同一份 shadow 配置/状态:GUI 布防 → 引擎消费。
+        // 与 Worker 的续跑引擎读写同一份 shadow 配置/状态:GUI 开启续跑 → 引擎消费。
         _configStore = configStore ?? new ProductConfigStore(ShadowPaths.Root);
         _stateStore = stateStore ?? new ProductStateStore(ShadowPaths.RunDatabasePath);
         // 索引落 shadow 目录:把 2227ms 的全量扫描降到 35-40ms(S7-A 实测)。
@@ -113,6 +115,8 @@ public sealed class ControlPlaneBridge
         _notify = notifyControl ?? new NotifyControlPlane(_configStore);
         // 子代理预检(ADR-0008):mod 在本程序目录下(安装后即安装目录),数据与 Worker 共用同一状态根。
         _budget = budgetGate ?? new BudgetGateControl(_configStore, BudgetGatePaths.Default, new ClaudePluginDirs());
+        // 「重新登录」按钮:拉起 claude auth login 的控制台窗口。测试注入假启动器,绝不真的拉起 claude 或浏览器。
+        _loginLauncher = loginLauncher ?? new ClaudeLoginLauncher();
     }
 
     /// <summary>
@@ -146,6 +150,8 @@ public sealed class ControlPlaneBridge
                 "arm.preview" => await Task.Run(() => PreviewArm(root), cancellationToken).ConfigureAwait(false),
                 "providers.catalog" => new { items = (await Task.Run(() => _providerCatalog(cancellationToken), cancellationToken).ConfigureAwait(false)).Select(p => p.ToPayload()) },
                 "claude.login.status" => await Task.Run(() => ClaudeLoginStatus(), cancellationToken).ConfigureAwait(false),
+                // 找 claude.exe 要扫 PATH、启动进程要走 ShellExecute:同样放到线程池。
+                "claude.login.open" => await Task.Run(() => OpenClaudeLogin(), cancellationToken).ConfigureAwait(false),
                 // notify.* 会扫 PATH、解 DPAPI、拉起 lark-cli:与其它请求一样整个放到线程池,绝不在 UI 线程上做 I/O。
                 "notify.channel" => await Task.Run(() => ChannelPayload(_notify.Describe()), cancellationToken).ConfigureAwait(false),
                 "notify.check" => CheckPayload(await Task.Run(() => _notify.CheckAsync(cancellationToken), cancellationToken).ConfigureAwait(false)),
@@ -153,7 +159,9 @@ public sealed class ControlPlaneBridge
                     ReadString(root, "appId"), ReadString(root, "appSecret"), cancellationToken), cancellationToken).ConfigureAwait(false)),
                 "notify.credential.import" => ChannelPayload(await Task.Run(() => _notify.ImportLegacyAsync(cancellationToken), cancellationToken).ConfigureAwait(false)),
                 "notify.credential.clear" => await Task.Run(() => ChannelPayload(_notify.ClearCredential()), cancellationToken).ConfigureAwait(false),
-                "notify.recipient.set" => await Task.Run(() => ChannelPayload(_notify.SetRecipient(ReadString(root, "openId"))), cancellationToken).ConfigureAwait(false),
+                // 保存收件人时顺手认名字(lark-cli auth list),与补认名字一样要拉起 lark-cli。
+                "notify.recipient.set" => ChannelPayload(await Task.Run(() => _notify.SetRecipientAsync(ReadString(root, "openId"), cancellationToken), cancellationToken).ConfigureAwait(false)),
+                "notify.recipient.resolve" => ChannelPayload(await Task.Run(() => _notify.ResolveRecipientNameAsync(cancellationToken), cancellationToken).ConfigureAwait(false)),
                 "notify.recipient.detect" => await Task.Run(() => DetectPayloadAsync(cancellationToken), cancellationToken).ConfigureAwait(false),
                 "notify.test" => await Task.Run(() => new
                 {
@@ -241,7 +249,7 @@ public sealed class ControlPlaneBridge
                 },
             },
             "providers.catalog" => new { items = new object[] {
-                new { id = "claude-subscription", name = "Claude · Anthropic 订阅", agent = "claudecode", kind = "claude-oauth", credentialSource = "claude-oauth:claude-cli", resumable = true, models = new[] { new { id = "claude-fable-5-1", name = "Claude Fable 5.1" }, new { id = "claude-opus-5-5", name = "Claude Opus 5.5" } }, modelsVerified = true, source = "供应商实时返回", observedAtUtc = DateTimeOffset.UtcNow, quotaKnown = true, limited = true, resumeNote = "布防时按项目固定模型 ID，下次布防重新选择", windows = new object[] { new { name = "five_hour", usedPercent = 41, resetAtUnix = now + 9_000, windowSeconds = 18_000, carriedForward = false, status = "allowed" }, new { name = "seven_day", usedPercent = 88, resetAtUnix = now + 180_000, windowSeconds = 604_800, carriedForward = false, status = "allowed" }, new { name = "weekly_scoped:Fable", usedPercent = 100, resetAtUnix = now + 180_000, windowSeconds = 604_800, carriedForward = false, status = "blocked" } } },
+                new { id = "claude-subscription", name = "Claude · Anthropic 订阅", agent = "claudecode", kind = "claude-oauth", credentialSource = "claude-oauth:claude-cli", resumable = true, models = new[] { new { id = "claude-fable-5-1", name = "Claude Fable 5.1" }, new { id = "claude-opus-5-5", name = "Claude Opus 5.5" } }, modelsVerified = true, source = "供应商实时返回", observedAtUtc = DateTimeOffset.UtcNow, quotaKnown = true, limited = true, resumeNote = "开启续跑时按项目固定模型 ID，下次开启重新选择", windows = new object[] { new { name = "five_hour", usedPercent = 41, resetAtUnix = now + 9_000, windowSeconds = 18_000, carriedForward = false, status = "allowed" }, new { name = "seven_day", usedPercent = 88, resetAtUnix = now + 180_000, windowSeconds = 604_800, carriedForward = false, status = "allowed" }, new { name = "weekly_scoped:Fable", usedPercent = 100, resetAtUnix = now + 180_000, windowSeconds = 604_800, carriedForward = false, status = "blocked" } } },
                 new { id = "deepseek", name = "DeepSeek · OpenCode", agent = "opencode", kind = "deepseek", credentialSource = "opencode-auth", resumable = false, models = new[] { new { id = "deepseek-v4-flash", name = "deepseek-v4-flash" } }, modelsVerified = true, source = "供应商实时返回", observedAtUtc = DateTimeOffset.UtcNow, quotaKnown = true, limited = false, balance = 47.77, currency = "CNY", resumeNote = "OpenCode 使用的 DeepSeek 账户余额，只展示，不参与续跑" },
                 new { id = "codex-official", name = "Codex · ChatGPT 官方", agent = "codex", kind = "chatgpt", credentialSource = "auth.json:chatgpt", resumable = true, models = new[] { new { id = "gpt-5.6-sol", name = "GPT-5.6 Sol" } }, modelsVerified = true, source = "供应商实时返回", observedAtUtc = DateTimeOffset.UtcNow, quotaKnown = true, limited = false, resumeNote = "账号窗口与模型可用性来自 ChatGPT 官方接口", windows = new object[] { new { name = "primary · 7D", usedPercent = 12, resetAtUnix = now + 500_000, windowSeconds = 604_800, carriedForward = false, status = "allowed" } } }
             } },
@@ -253,6 +261,14 @@ public sealed class ControlPlaneBridge
                 subscriptionType = "max",
                 accountVerified = true,
                 problem = "Claude Code 登录将于 11-2 21:55 到期，届时需运行 claude 并 /login",
+            },
+            // 合成模式绝不启动任何进程:按钮点了只回一句说明。
+            "claude.login.open" => new
+            {
+                started = false,
+                alreadyRunning = false,
+                problem = "截图合成模式不打开登录窗口",
+                loginFlow = LoginFlowPayload(ClaudeLoginFlow.None),
             },
             "arm.get" => new
             {
@@ -270,7 +286,7 @@ public sealed class ControlPlaneBridge
                 projects = new object[]
                 {
                     new { path = selected[0], name = "ledger-api", sessionId = "00000000-0000-4000-8000-000000000001", modelId = "claude-fable-5-1", modelName = "Claude Fable 5.1", modelSource = "session", status = "limited", category = "waiting", reason = "quota:limited", reasonText = "等额度", hint = "Fable 周额度已用尽", detail = "weekly_scoped:Fable:blocked", resetAtUnix = now + 180_000, interruptedAtUnix = now - 5_400 },
-                    new { path = selected[1], name = "atlas-docs", sessionId = "00000000-0000-4000-8000-000000000002", modelId = "claude-opus-5-5", modelName = "Claude Opus 5.5", modelSource = "session", status = "limited", category = "waiting", reason = "session-in-use", reasonText = "会话开着 · 关闭后续跑", hint = "会话开在 Claude 桌面端:客户端开着时由它自己继续，关闭后自动续跑", interruptedAtUnix = now - 3_600, client = "claude-desktop" },
+                    new { path = selected[1], name = "atlas-docs", sessionId = "00000000-0000-4000-8000-000000000002", modelId = "claude-opus-5-5", modelName = "Claude Opus 5.5", modelSource = "session", status = "limited", category = "waiting", reason = "session-in-use", reasonText = "会话开着 · 关掉才续跑", hint = "会话开在 Claude 桌面端:客户端开着时由它自己继续，关闭后自动续跑", interruptedAtUnix = now - 3_600, client = "claude-desktop" },
                     new { path = selected[2], name = "pixel-sprites", sessionId = "00000000-0000-4000-8000-000000000003", modelId = "claude-opus-5-5", modelName = "Claude Opus 5.5", modelSource = "user", category = "idle", reason = "not-interrupted", reasonText = "监视中 · 未被打断", hint = "会话没有被用量上限打断，不需要续跑" },
                 },
                 engine = "Alive",
@@ -300,7 +316,7 @@ public sealed class ControlPlaneBridge
                 },
             },
             // 走真实应答的同一个投影，字段与真窗口一致;健康文件按 Worker 真实送达一条之后的样子填(MarkHealthy + LastAttemptOk)。
-            "notify.channel" => ChannelPayload(new NotifyChannelStatus(
+            "notify.channel" or "notify.recipient.resolve" => ChannelPayload(new NotifyChannelStatus(
                 LarkCliFound: true,
                 CredentialSource: "env",
                 AppIdMasked: "cli_a1…7f",
@@ -317,7 +333,9 @@ public sealed class ControlPlaneBridge
                     UpdatedAtUtc = DateTimeOffset.FromUnixTimeSeconds(now - 8),
                 },
                 // 那次成功之后凭据、收件人与 lark-cli 都没改过;缺了它页面只能显示「待核实」。
-                SettingsVerified: true)),
+                SettingsVerified: true,
+                // 合成名字,与「识别」演示应答里同一个 open_id 的用户一致。
+                RecipientName: "演示用户")),
             "notify.check" => new
             {
                 ok = true,
@@ -550,7 +568,7 @@ public sealed class ControlPlaneBridge
 
     /// <summary>
     /// 一份转录所属会话的名字(清洗后):队列行用发现它的那份转录——目录里最近修改的会话,「最近会话」时间所指的也是它;
-    /// 布防项用绑定会话自己的转录。没有转录、读不了或会话没有名字 → null,页面写「临时会话」。
+    /// 续跑项用绑定会话自己的转录。没有转录、读不了或会话没有名字 → null,页面写「临时会话」。
     /// 读名字出任何错都只丢这个名字，不让整个列表失败。<paramref name="registries"/> 按配置根缓存这一轮读到的会话登记。
     /// </summary>
     private static string? ScratchSessionName(string? transcriptPath, Dictionary<string, IReadOnlyDictionary<string, string>> registries)
@@ -579,8 +597,8 @@ public sealed class ControlPlaneBridge
     }
 
     /// <summary>
-    /// 布防的临时工作区项目：读布防绑定的那个会话自己的名字(按会话 ID 在发现它的会话目录里找转录),
-    /// 而不是目录里最新那个会话的——布防后又 fork 出新会话时，两者不是同一个。不是临时工作区、会话 ID 无效、
+    /// 开启续跑的临时工作区项目：读开启续跑时绑定的那个会话自己的名字(按会话 ID 在发现它的会话目录里找转录),
+    /// 而不是目录里最新那个会话的——开启续跑后又 fork 出新会话时，两者不是同一个。不是临时工作区、会话 ID 无效、
     /// 这个窗口还没发现过它 → null。
     /// </summary>
     private string? BoundSessionName(ProjectRef project, Dictionary<string, IReadOnlyDictionary<string, string>> registries)
@@ -631,7 +649,7 @@ public sealed class ControlPlaneBridge
     /// 两件事都要做——手动添加的目录同时也可能被会话扫描发现,只删 custom 会让它立刻又冒出来。
     ///
     /// 同时把它移出 <c>selected</c>:否则用户在界面上删掉的项目,引擎照样会去续跑。
-    /// 若移除后已布防的选择清空,则连带解除布防(布防零个项目没有意义)。
+    /// 若移除后已开启续跑的选择清空,则连带停止续跑(开启续跑零个项目没有意义)。
     /// </summary>
     private ProjectsPayload RemoveProject(JsonElement root)
     {
@@ -901,7 +919,7 @@ public sealed class ControlPlaneBridge
         window.Status.Equals("blocked", StringComparison.OrdinalIgnoreCase) ||
         window.UsedPercent is >= 100;
 
-    /// <summary>读当前布防周期与逐项目进度。</summary>
+    /// <summary>读当前续跑周期与逐项目进度。</summary>
     private ArmPayload GetArm()
     {
         ArmReadSnapshot snapshot = _configStore.ReadLocked(config =>
@@ -920,7 +938,7 @@ public sealed class ControlPlaneBridge
         Exception? readError = snapshot.Error;
         if (readError is not null || snapshot.State is null)
         {
-            ReportRequestFailure("arm.get", readError ?? new InvalidDataException("布防状态快照为空。"));
+            ReportRequestFailure("arm.get", readError ?? new InvalidDataException("续跑状态快照为空。"));
             var unreadableSelected = config.Selected.Select(p => p.Path).ToList();
             bool? workerRunning = _engineProcessDetector();
             EngineVerdict unreadableVerdict = config.Armed && workerRunning == false
@@ -963,7 +981,7 @@ public sealed class ControlPlaneBridge
             }
         }
 
-        // **布防是意图,不是事实。** 只回 armed 的话,续跑 Worker 被杀掉之后
+        // **开启续跑是意图,不是事实。** 只回 armed 的话,续跑 Worker 被杀掉之后
         // 面板照旧写着「监视中」(2026-08-08 审计 A4)——而用户会真的去睡觉。
         DateTimeOffset now = DateTimeOffset.UtcNow;
         bool cancellationPending = currentCycle &&
@@ -1144,7 +1162,7 @@ public sealed class ControlPlaneBridge
                 note?.InterruptedAtUnix,
                 note?.Client)
             {
-                // 布防配置里的 name 仍是目录名(它会进续跑引擎日志);临时工作区另附布防绑定的那个会话的名字。
+                // 续跑设置里的 name 仍是目录名(它会进续跑引擎日志);临时工作区另附开启续跑时绑定的那个会话的名字。
                 Scratch = ProjectNames.IsScratchWorkspace(project.Path),
                 SessionName = boundSessionName(project, registries),
             };
@@ -1162,7 +1180,7 @@ public sealed class ControlPlaneBridge
         if (reason.StartsWith("blocked:", StringComparison.Ordinal))
         {
             ProjectStatusItem blocked = DescribeProjectStatus(path, reason["blocked:".Length..]);
-            return (blocked.Category, blocked.Text, "本轮已停止，不会再自动续跑;检查后解除并重新布防");
+            return (blocked.Category, blocked.Text, "本轮不再续跑;检查后停止并重新开启续跑");
         }
 
         // Codex 周期的账号与登录问题不能给出 Claude 的修复办法(/login、打开 Claude Code)。
@@ -1173,7 +1191,7 @@ public sealed class ControlPlaneBridge
                 case "quota:credentials-unavailable" or "quota:identity-unverified":
                     return ("waiting", "Codex 登录未核实", "读不出 Codex 官方账号:运行 codex login,或检查 ~/.codex/auth.json");
                 case "quota:provider-changed":
-                    return ("failure", "账号已变化 · 重新布防", "Codex 账号与布防时不同:不会用当前账号自动续跑,确认后解除并重新布防");
+                    return ("failure", "账号已变化 · 重新开启", "Codex 账号与开启续跑时不同:不会用当前账号自动续跑,确认后停止并重新开启续跑");
             }
         }
 
@@ -1195,7 +1213,7 @@ public sealed class ControlPlaneBridge
             "done" => ("success", "已完成", string.Empty),
             "continued-elsewhere" => ("success", "已在客户端继续", "被打断之后会话里又有了新的对话，视为你已经自己续上"),
             "unevaluated" => ("waiting", "待核对", string.Empty),
-            "session-in-use" => ("waiting", "会话开着 · 关闭后续跑",
+            "session-in-use" => ("waiting", "会话开着 · 关掉才续跑",
                 "会话开在" + ClientText(note.Client) + ":客户端开着时由它自己继续，关闭后自动续跑"),
             "cwd-busy" => ("waiting", "同目录有会话在跑", "同一目录下另一个会话正在运行，它结束后再续跑"),
             "session-unverified" => ("waiting", "会话占用未核实", "读不出会话是否开在客户端，暂不续跑"),
@@ -1210,19 +1228,19 @@ public sealed class ControlPlaneBridge
                 "unreadable" => ("waiting", "登录状态未核实", "读不出 Claude Code 的登录文件(可能正被改写),稍后自动重试"),
                 _ => ("waiting", "账号身份未核实", "Claude Code 全局配置里没有一致的账号信息,打开一次 Claude Code 通常即可恢复"),
             },
-            "quota:provider-changed" => ("failure", "账号已变化 · 重新布防",
-                "Claude 账号身份与布防时不同(换了账号,或刚从 v2.1 升级):不会用当前账号自动续跑,确认后解除并重新布防"),
-            "quota:model-unverified" when note.Detail == "absent" => ("waiting", "模型不在当前目录", "供应商当前的模型目录里找不到布防时固定的模型"),
+            "quota:provider-changed" => ("failure", "账号已变化 · 重新开启",
+                "Claude 账号身份与开启续跑时不同(换了账号,或刚从 v2.1 升级):不会用当前账号自动续跑,确认后停止并重新开启续跑"),
+            "quota:model-unverified" when note.Detail == "absent" => ("waiting", "模型不在当前目录", "供应商当前的模型目录里找不到开启续跑时固定的模型"),
             "quota:model-unverified" => ("waiting", "模型目录未核实", "这次没读出供应商的模型目录(限流、网络或凭据问题),下一轮重试"),
-            "quota:unknown" when note.Detail == "model-invalid" => ("failure", "模型额度无法核实 · 重新布防",
-                "认不出这个模型属于哪个模型族,无法按它的按模型额度判断何时续跑;解除布防后换一个模型重新布防"),
-            "quota:target-unbound" => ("failure", "需要重新布防", "旧布防没有固定续跑目标"),
+            "quota:unknown" when note.Detail == "model-invalid" => ("failure", "模型额度无法核实 · 重新开启",
+                "认不出这个模型属于哪个模型族,无法按它的按模型额度判断何时续跑;停止续跑后换一个模型重新开启"),
+            "quota:target-unbound" => ("failure", "需要重新开启续跑", "旧设置没有固定续跑目标"),
             "not-started:token-expiring" => ("waiting", "等登录令牌续期", "访问令牌剩余不足 45 分钟，等 Claude Code 续期后再启动"),
             "not-started:session-in-use" or "not-started:cwd-busy" => ("waiting", "会话刚被打开 · 已跳过", "启动前复核时会话正开在客户端，这次跳过，下一轮再评估"),
             "not-started:evidence-changed" => ("waiting", "会话有新记录", "启动前复核时会话结尾变了，下一轮重新评估"),
             "not-started:evidence-unverified" => ("waiting", "会话记录未核实", "启动前读不出会话记录的结尾，下一轮重试"),
             "not-started:execution-unverified" => ("waiting", "执行条件未核实", note.Detail is { Length: > 0 } d ? d : "下一轮重试"),
-            "not-started:configuration-changed" => ("waiting", "配置刚变化 · 下次重试", "启动前发现布防配置被改过，这次不启动"),
+            "not-started:configuration-changed" => ("waiting", "配置刚变化 · 下次重试", "启动前发现续跑配置被改过，这次不启动"),
             "not-started:no-claude" => ("failure", "找不到程序或目录", "找不到 Claude Code 可执行文件或项目目录"),
             _ when reason.StartsWith("not-started:", StringComparison.Ordinal) => ("waiting", "本次未启动 · 下次重试", string.Empty),
             _ when reason.StartsWith("quota:", StringComparison.Ordinal) => ("waiting", "额度未核实", string.Empty),
@@ -1274,8 +1292,8 @@ public sealed class ControlPlaneBridge
             "no-claude" => ("failure", "找不到程序或目录"),
             "prompt-multiline" => ("failure", "续跑提示词无效"),
             "launch-error" => ("failure", "启动失败"),
-            "configuration-changed" => ("waiting", "配置已改变，请重新布防"),
-            "execution-unverified" => ("waiting", "执行条件未核实，请重新布防"),
+            "configuration-changed" => ("waiting", "配置已改变，请重新开启"),
+            "execution-unverified" => ("waiting", "执行条件未核实，请重新开启"),
             "registry-error" => ("failure", "进程登记失败"),
             "monitor-error" => ("failure", "进程监控失败"),
             "limited-side-effects" => ("failure", "撞限前已有操作"),
@@ -1319,10 +1337,10 @@ public sealed class ControlPlaneBridge
     }
 
     /// <summary>
-    /// 布防/解除。布防时生成新的 <c>ArmCycleId</c>——周期 id 变化即让上一轮状态失效,
-    /// 这是 <c>CheckerCycle</c> 隔离每次布防的唯一机制。
+    /// 开启续跑/解除。开启续跑时生成新的 <c>ArmCycleId</c>——周期 id 变化即让上一轮状态失效,
+    /// 这是 <c>CheckerCycle</c> 隔离每次开启续跑的唯一机制。
     ///
-    /// **只改本次负责的字段后写回**:配置可能同时被 Worker 的续跑引擎修改(解除布防),
+    /// **只改本次负责的字段后写回**:配置可能同时被 Worker 的续跑引擎修改(停止续跑),
     /// 整体写回旧快照会互相覆盖。
     /// </summary>
     private async Task<ArmPayload> SetArmAsync(JsonElement root, CancellationToken ct)
@@ -1333,15 +1351,15 @@ public sealed class ControlPlaneBridge
         string resumeModel = string.Empty;
         BoundResumeSelection? binding = null;
         ProductConfig original = _configStore.Load();
-        string originalIntent = JsonSerializer.Serialize(original, ProductConfig.JsonOptions);
-        // 前置条件:调用方看到的周期必须仍是现在的周期。两个控制面窗口时,另一个窗口刚布防过,
+        string originalIntent = IntentSnapshot(original);
+        // 前置条件:调用方看到的周期必须仍是现在的周期。两个控制面窗口时,另一个窗口刚开启续跑过,
         // 这里拒绝而不是静默替换掉别人的周期(连同它已消费的中断与逐项目进度)。
         string? expectCycleId = root.TryGetProperty("expectCycleId", out JsonElement expectEl) && expectEl.ValueKind == JsonValueKind.String
             ? expectEl.GetString() ?? string.Empty
             : null;
         if (armed && expectCycleId is not null && !string.Equals(expectCycleId, original.Armed ? original.ArmCycleId : string.Empty, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("布防状态已在别处改变(可能另一个控制面窗口刚操作过),请刷新后再试。");
+            throw new InvalidOperationException("续跑状态已在别处改变(可能另一个控制面窗口刚操作过),请刷新后再试。");
         }
 
         if (armed)
@@ -1364,7 +1382,7 @@ public sealed class ControlPlaneBridge
 
             if (paths.Count == 0)
             {
-                throw new ArgumentException("未选择任何项目,无法布防。");
+                throw new ArgumentException("未选择任何项目,无法开启续跑。");
             }
             string providerId = root.TryGetProperty("providerId", out JsonElement providerEl) && providerEl.ValueKind == JsonValueKind.String
                 ? providerEl.GetString()! : "claude-subscription";
@@ -1393,8 +1411,8 @@ public sealed class ControlPlaneBridge
         {
             if (armed)
             {
-                if (JsonSerializer.Serialize(config, ProductConfig.JsonOptions) != originalIntent)
-                    throw new InvalidOperationException("布防期间设置已改变，请重试");
+                if (IntentSnapshot(config) != originalIntent)
+                    throw new InvalidOperationException("开启续跑期间设置已改变，请重试");
                 config.Selected = binding!.Projects.ToList();
                 config.ResumeTarget = binding.Target;
 
@@ -1420,7 +1438,7 @@ public sealed class ControlPlaneBridge
     }
 
     /// <summary>
-    /// 布防前预演：逐项目只读本地会话事实(绑定的会话、会话最近用的模型、是否被限额打断、是否开在客户端)。
+    /// 开启续跑前预演：逐项目只读本地会话事实(绑定的会话、会话最近用的模型、是否被限额打断、是否开在客户端)。
     /// 不发网络请求、不做推理、不写任何状态。
     /// </summary>
     private object PreviewArm(JsonElement root)
@@ -1449,10 +1467,27 @@ public sealed class ControlPlaneBridge
         };
     }
 
+    /// <summary>
+    /// 开启续跑前后比对「设置有没有被别处改过」用的快照。收件人显示名只是界面缓存,窗口刚打开时可能正好补认写入,不算设置变化。
+    /// </summary>
+    private static string IntentSnapshot(ProductConfig config)
+    {
+        NotifyRecipientLabel? label = config.NotifyRecipientLabel;
+        config.NotifyRecipientLabel = null;
+        try
+        {
+            return JsonSerializer.Serialize(config, ProductConfig.JsonOptions);
+        }
+        finally
+        {
+            config.NotifyRecipientLabel = label;
+        }
+    }
+
     // ── 完成通知 → 飞书 ──
     // 只回结论、来源与遮蔽后的标识;凭据实值从不出现在应答里。
 
-    private static object ChannelPayload(NotifyChannelStatus status) => new
+    internal static object ChannelPayload(NotifyChannelStatus status) => new
     {
         larkCliFound = status.LarkCliFound,
         credentialSource = status.CredentialSource,
@@ -1460,6 +1495,8 @@ public sealed class ControlPlaneBridge
         legacyCredentialAvailable = status.LegacyCredentialAvailable,
         recipientSet = status.RecipientSet,
         recipientMasked = status.RecipientMasked,
+        // 收件人在飞书里的名字(只属于当前 open_id;认不出为 null),界面据此写「发给 张三」。
+        recipientName = status.RecipientName,
         // 最近一次成功送达时的凭据/收件人指纹与现在是否一致;null = 还没有成功记录或无法比较。
         settingsVerified = status.SettingsVerified,
         // 机器范围副本在却解不开:投递会拒发(不改用钥匙串),界面必须显红。
@@ -1478,7 +1515,8 @@ public sealed class ControlPlaneBridge
                 lastErrorSubtype = health.LastErrorSubtype,
                 lastErrorCode = health.LastErrorCode,
                 lastLogId = health.LastLogId,
-                backlog = health.Backlog,
+                // 界面的「待发」:等了 2 分钟以上还没送出去的。Backlog 含正常的短暂等待,只供 CLI 诊断,不回给界面。
+                overdue = health.Overdue,
                 dead = health.Dead,
                 credentialSource = health.CredentialSource,
                 updatedAtUnix = health.UpdatedAtUtc.ToUnixTimeSeconds(),
@@ -1527,8 +1565,34 @@ public sealed class ControlPlaneBridge
             subscriptionType = status.SubscriptionType,
             accountVerified = status.AccountVerified,
             problem = status.Problem,
+            // 本窗口拉起的 claude auth login 还开着没有;登录是否恢复只看上面的 verdict,退出码 0 不算登录成功。
+            loginFlow = LoginFlowPayload(_loginLauncher.Snapshot()),
         };
     }
+
+    /// <summary>
+    /// 「重新登录」:拉起 <c>claude auth login</c> 的控制台窗口。不登记 process_registry、绝不终止它
+    /// (用户自己的交互窗口,只启动、不监督,见 <see cref="ClaudeLoginLauncher"/>)。
+    /// </summary>
+    private object OpenClaudeLogin()
+    {
+        ClaudeLoginStart result = _loginLauncher.Start();
+        return new
+        {
+            started = result.Started,
+            alreadyRunning = result.AlreadyRunning,
+            problem = result.Problem,
+            loginFlow = LoginFlowPayload(result.Flow),
+        };
+    }
+
+    private static object LoginFlowPayload(ClaudeLoginFlow flow) => new
+    {
+        state = flow.State,
+        exitCode = flow.ExitCode,
+        startedAtUnix = flow.StartedAtUnix,
+        exitedAtUnix = flow.ExitedAtUnix,
+    };
 
     /// <summary>登录文件在这之后被改写过(多半是 /login 或令牌续期):那次拒绝说的是旧令牌,不再作数。</summary>
     private bool CredentialsRewrittenSince(DateTimeOffset atUtc)
@@ -1621,12 +1685,12 @@ public sealed class ControlPlaneBridge
         [JsonPropertyName("projects")]
         public IReadOnlyList<ArmProjectItem> Projects { get; init; } = [];
 
-        /// <summary>布防时需要告诉用户、但不阻止布防的提示(如会话正开在客户端、会话模型不在目录)。</summary>
+        /// <summary>开启续跑时需要告诉用户、但不阻止开启续跑的提示(如会话正开在客户端、会话模型不在目录)。</summary>
         [JsonPropertyName("warnings")]
         public IReadOnlyList<string>? Warnings { get; init; }
 
         /// <summary>
-        /// 后台 Worker 是否在跑(不论是否布防):完成通知和续跑都由它执行。true 要有同名进程且常驻 Worker 的
+        /// 后台 Worker 是否在跑(不论是否开启续跑):完成通知和续跑都由它执行。true 要有同名进程且常驻 Worker 的
         /// Named Pipe 应答;null = 核验不出(进程枚举失败,或有同名进程但管道不应答),界面显示未核实而不是「在跑」。
         /// null 是有意义的结论,必须原样写出:桥的序列化选项默认丢掉 null 字段,字段一缺,页面就分不清
         /// 「核验不出」和「还没读到」——页脚空白,机器人行照样显示可送达。
@@ -1657,7 +1721,7 @@ public sealed class ControlPlaneBridge
         [JsonPropertyName("scratch")]
         public bool Scratch { get; init; }
 
-        /// <summary>临时工作区布防绑定的那个会话的名字(清洗后);读不到或不是临时工作区为 null(不写出)。</summary>
+        /// <summary>临时工作区开启续跑时绑定的那个会话的名字(清洗后);读不到或不是临时工作区为 null(不写出)。</summary>
         [JsonPropertyName("sessionName")]
         public string? SessionName { get; init; }
     }

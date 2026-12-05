@@ -50,7 +50,7 @@ public sealed class ResumeSchedulerTests : IDisposable
     }
 
     [Fact]
-    public async Task Fable周额度满只挡Fable项目_Opus项目先续_恢复后再续Fable并解除布防()
+    public async Task Fable周额度满只挡Fable项目_Opus项目先续_恢复后再续Fable并停止续跑()
     {
         Arm(Project("a", Fable), Project("b", Opus));
         _world.Interrupt("a", "u-a");

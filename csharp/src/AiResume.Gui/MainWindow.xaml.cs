@@ -105,7 +105,7 @@ public partial class MainWindow : Window
             core.Settings.IsZoomControlEnabled = false;
 
             // 控制面只承载自己的页面:拖进来的文件或链接、页面里的跳转与新窗口一律拦下——
-            // 被导航进来的任何页面都能经 postMessage 调用全部 RPC(布防、改收件人、保存机器人凭据)。
+            // 被导航进来的任何页面都能经 postMessage 调用全部 RPC(开启续跑、改收件人、保存机器人凭据)。
             Host.AllowExternalDrop = false;
             core.NavigationStarting += (_, e) =>
             {

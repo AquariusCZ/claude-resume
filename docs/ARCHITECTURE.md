@@ -53,7 +53,7 @@ AiResume.Gui(WPF + WebView2)── ControlPlaneBridge
 ```
 
 - GUI 与 Worker 之间没有业务 RPC,二者读写同一个状态目录:`config.json` 一律在 `config.json.write.lock` 内重读、只改自己负责的字段、原子替换;周期状态在 `runs.db` 的 `product_state` 行;投递健康由 Worker 单写 `completion-notify-health.json`。GUI 判断后台 Worker 在不在分两步:引擎判定(`engine`)按进程名枚举 `AiResume.Worker`(`EngineLiveness.TryDetectEngineProcess`,枚举失败即「未核实」);「后台服务运行中」(`workerRunning`)还要本用户常驻 Worker 的 Named Pipe 以 300 毫秒超时应答 `ping`(`EngineLiveness.ResidentWorker`)——同名的 CLI 子命令进程(`notify test`、`install`)不开管道,别的 Windows 用户的 Worker 管道名不同,都只算「未核实」。
-- Worker 的 Named Pipe 服务端(命令 `ping` / `start` / `status` / `cancel` / `list-runs`)现役客户端有两个,都只用 `ping`:`install` 的就绪核验(新 Worker 的 pong 必须来自本次启动的精确 PID)与 GUI 的 `workerRunning` 判定。服务端持有 `Global\` 命名空间的单实例互斥体(取不到时退回会话内名字),防止会话 0 与交互会话里各跑一个 ResumeEngine 共用一个数据库。
+- Worker 的 Named Pipe 服务端(命令 `ping` / `start` / `status` / `cancel` / `list-runs`)现役客户端有两个,都只用 `ping`:`install` 的就绪核验(WMI 或直接启动时 pong 的 PID 必须精确等于启动 PID;经计划任务启动拿不到 PID,核对 pong 自报的可执行路径与启动时间)与 GUI 的 `workerRunning` 判定。服务端持有 `Global\` 命名空间的单实例互斥体(取不到时退回会话内名字),防止会话 0 与交互会话里各跑一个 ResumeEngine 共用一个数据库。
 - 历史:v2.1 及之前「本机只能有一个 cc-connect 飞书长连接消费者」的约束已随 cc-connect 退役;AI Resume 自身从不消费飞书事件,只发消息。
 
 主要数据流:
@@ -91,7 +91,7 @@ AI Resume 自己的持久状态放在单独的子目录,卸载时可以保留:
 
 ```text
 %LOCALAPPDATA%\AI Resume\state\
-  config.json                       产品意图(ProductConfig):项目、布防、续跑目标与逐项目模型、通知源意图(含是否记录过)、收件人 open_id
+  config.json                       产品意图(ProductConfig):项目、开启续跑、续跑目标与逐项目模型、通知源意图(含是否记录过)、收件人 open_id
   config.json.write.lock            config.json 的跨进程独占锁(锁内重读 → 修改 → 原子替换)
   runs.db                           SQLite/WAL:runs、run_events、process_registry、product_state(CheckerState JSON)、quota_snapshots、outbox
   project-index.json                项目发现索引(GUI 写)
@@ -147,27 +147,28 @@ AI Resume 读取(少数场合写入)的外部文件,所有权都在各自的客�
 
 | 字段 | 含义 |
 |---|---|
-| `enabled` / `armed` / `armCycleId` | 布防开关与周期 id。布防时写入新的 `armCycleId`(无连字符 GUID),周期 id 变化即让上一周期的状态失效;解除布防清空 `armCycleId`。 |
-| `continuous` | 连续模式:每次被打断都续跑;一次性模式下全部项目完成后自动解除布防。 |
-| `selected[]` | 布防队列(`ProjectRef`),按顺序串行续跑。 |
+| `enabled` / `armed` / `armCycleId` | 开启续跑开关与周期 id。开启续跑时写入新的 `armCycleId`(无连字符 GUID),周期 id 变化即让上一周期的状态失效;停止续跑清空 `armCycleId`。 |
+| `continuous` | 连续模式:每次被打断都续跑;一次性模式下全部项目完成后自动停止续跑。 |
+| `selected[]` | 续跑队列(`ProjectRef`),按顺序串行续跑。 |
 | `customProjects[]` / `hiddenProjects[]` / `projectHome` | 手动添加的项目 / 不再扫描的目录 / 项目根。 |
-| `probeIntervalMinutes` | 续跑引擎的探测节奏,默认 15,小于 2 时按 15;有项目待续跑时固定 4 分钟。 |
+| `probeIntervalMinutes` | 续跑引擎的探测节奏,默认 15,小于 2 时按 15;有项目待续跑时固定 4 分钟。新周期初始化时清掉上一轮的探测时间,开启续跑后下一拍(30 秒内)就判定。 |
 | `quotaRefreshMinutes` | GUI 额度自动刷新间隔,默认 15;不影响续跑引擎。 |
-| `resumeTarget` | 布防固定的执行目标 `ResumeTarget`:`providerId`、`providerIdentity`(账号身份指纹)、`providerName`、`agent`(只能是 `claudecode` 或 `codex`)、`modelId` / `modelName`(默认模型)、`boundAtUtc`。只存身份指纹与模型 ID,绝不含凭据。 |
-| `resumeModel` | 必须等于 `resumeTarget.modelId`,否则视为未绑定(`target-unbound`),等待重新布防。 |
+| `resumeTarget` | 开启续跑时固定的执行目标 `ResumeTarget`:`providerId`、`providerIdentity`(账号身份指纹)、`providerName`、`agent`(只能是 `claudecode` 或 `codex`)、`modelId` / `modelName`(默认模型)、`boundAtUtc`。只存身份指纹与模型 ID,绝不含凭据。 |
+| `resumeModel` | 必须等于 `resumeTarget.modelId`,否则视为未绑定(`target-unbound`),等待重新开启续跑。 |
 | `resumePrompt` | 续跑提示词,默认 `continue`。 |
 | `skipPermissions` | 是否给 Claude 追加 `--dangerously-skip-permissions`;默认 false(fail-closed)。 |
 | `notifySources[]` | 用户想开着的完成通知源(意图,不是现状)。 |
 | `notifyIntentRecorded` | `notifySources` 是否被记录过(界面开关、`notify enable/disable`、`install` / `uninstall` 写意图时置 true)。false 且列表为空 = 更早的旧配置，投递端不按来源过滤;true 时空列表 = 用户把通知源全关了，残留链路的事件一律丢弃(`ai-resume` 事件总是放行)。 |
 | `notifyRecipientOpenId` | 飞书收件人 `open_id` 明文,唯一真身。 |
+| `notifyRecipientLabel{openId, name, observedAtUtc}` | 收件人显示名,只给界面认人用。只来自本机 `lark-cli auth list`(不联网),绑定认出它时的 open_id,对不上就不回给界面;不进投递指纹,投递不读。 |
 | `budgetGateMode` | 子代理预检(ADR-0008)的模式意图:`off` / `observe` / `shadow` / `enforce`;空串 = 从未记录,install 补默认 `shadow`。`enforce` 只能经界面上用户勾选确认后写入,install 从不默认它,也不把用户选的模式改回。 |
 | `budgetGateConfigVersion` | 预检配置版本,每次模式变更递增并写进 `state\budget-gate\config.json`;mod 在心跳里回报读到的版本,界面据此判断配置是否真的生效。 |
 | `probeModel` / `dirtyGuard` | 兼容保留,现役代码不读取。 |
 
-`ProjectRef` 字段:`name`、`path`、`sessionId`(布防时固定的原生会话 UUID),以及 v2.2 新增的逐项目模型:
+`ProjectRef` 字段:`name`、`path`、`sessionId`(开启续跑时固定的原生会话 UUID),以及 v2.2 新增的逐项目模型:
 
-- `modelId` / `modelName`:本项目续跑用的模型 ID,布防时冻结;多个项目可以指向同一个模型,共用同一份额度证据。
-- `modelSource`:`session` = 未手选,跟随该会话最近一次真实应答的模型(在本次实时目录里);`user` = 手选(必须在本次实时目录里,否则整次布防被拒);`default` = 未手选,且会话模型读不到或不在目录里,退回布防目标的默认模型(会话模型不在目录时附提示,不阻止布防;Codex 项目没有会话模型证据,未手选时总是 `default`);空 = v2.2 之前的旧配置,`modelId` 也为空,沿用 `resumeTarget.modelId`(GUI 把空来源显示为 `default`)。
+- `modelId` / `modelName`:本项目续跑用的模型 ID,开启续跑时冻结;多个项目可以指向同一个模型,共用同一份额度证据。
+- `modelSource`:`session` = 未手选,跟随该会话最近一次真实应答的模型(在本次实时目录里);`user` = 手选(必须在本次实时目录里,否则整次开启续跑被拒);`default` = 未手选,且会话模型读不到或不在目录里,退回续跑目标的默认模型(会话模型不在目录时附提示,不阻止开启续跑;Codex 项目没有会话模型证据,未手选时总是 `default`);空 = v2.2 之前的旧配置,`modelId` 也为空,沿用 `resumeTarget.modelId`(GUI 把空来源显示为 `default`)。
 - 有效模型由 `ResumeTarget.EffectiveModel(project, target)` 给出:项目级优先,为空时退回 `resumeTarget.modelId`。`ResumeTarget.Identity(config)` 把供应商/账号/agent/默认模型、`resumeModel`、`resumePrompt`、`skipPermissions` 与每个项目的(路径, 会话 UUID, 有效模型)一起哈希,只在进程内比较:任何一项在异步边界前后变化,在途的额度证据立即作废。
 
 旧 `config.json` 里的 `ccConnectAgent` 字段(v2.1 及之前)被忽略。
@@ -184,13 +185,13 @@ AI Resume 读取(少数场合写入)的外部文件,所有权都在各自的客�
 | `lastProbeUtc` / `lastProbeReason` | 最近一次取证时间与稳定原因码(如 `ok`、`watching`、`blocked`、首个等待项目的原因、`probe-error`;只保留安全字符,最长 64)。 |
 | `limitedRefires` | 「额度说可用、一跑就被限流」的全周期连续次数,只作诊断与兼容(升级前的状态以它作为第一次按项目计数的起点)。 |
 | `projectLimitedRefires{路径 → 次数}` | v2.2 新增。按项目的「额度说可用、一跑就被限流」连续次数,这个项目成功一次即清零;同一项目达到 6 次记为 `error` 并锁存本周期。新一轮限流、周期初始化与完成时清空。 |
-| `replayBlocked` | 本周期出现了不可自动重放的结果;必须解除并重新布防。 |
+| `replayBlocked` | 本周期出现了不可自动重放的结果;必须停止并重新开启续跑。 |
 | `realFiveHourResetUtc` / `realSevenDayResetUtc` / `realResetProbedUtc` / `realFiveHourUtil` | 只取服务端精确值,只覆盖不清零。 |
 | `projectStatus{路径 → 状态}` | `limited`(待续跑)、`running`、`success`、`continued-elsewhere`、`cancel-pending`、`stopped`、`error`、`exit-*`、`limited-side-effects` 等;`success` 与 `continued-elsewhere` 是完成态;除 `success` / `limited` / `continued-elsewhere` 外的结果都会锁存本周期(`running` 只在精确 `activeRunId` 守着时存在,宿主重启后无法确认完成即转为 `exit-null`)。 |
 | `projectNotes{路径 → ProjectNote}` | v2.2 新增。每个项目「为什么在等、在等什么」,只用于界面与诊断,不参与阻断:`reason`、`detail`(只含窗口名与状态码)、`resetAtUnix`(预计解除阻挡的服务端重置时间)、`interruptedAtUnix`、`client`(占用会话的客户端入口)、`atUnix`。 |
 | `consumedInterruptions{路径 → 中断 uuid}` | v2.2 新增。AI Resume 已经发起过续跑的限额中断;在 spawn 前与 `running` 同一次落盘,保证同一次中断最多续一次——即使续跑没改掉会话尾部,或 Worker 在运行中崩溃。 |
 | `activeRunId` / `activeProjectPath` | 当前续跑的精确 RunId 与项目,在 spawn 前写入。 |
-| `pendingCancellationRunId` / `…ProjectPath` / `…CycleId` | 已请求终止但尚未确认退出的 RunId,跨布防周期保留。 |
+| `pendingCancellationRunId` / `…ProjectPath` / `…CycleId` | 已请求终止但尚未确认退出的 RunId,跨续跑周期保留。 |
 
 `ProjectNote.reason` 的稳定原因码:`not-interrupted`、`watching`、`ready`、`running`、`done`、`continued-elsewhere`、`unevaluated`、`quota:<额度结论>`、`session-in-use`、`cwd-busy`、`session-unverified`、`evidence-unverified`、`not-started:<原因>`、`blocked:<状态>`(如 `blocked:repeated-limit`)。界面据此出短句与悬停说明。
 
@@ -198,15 +199,16 @@ AI Resume 读取(少数场合写入)的外部文件,所有权都在各自的客�
 
 GUI 先渲染外壳,再做项目发现与健康探测。WebView2 经虚拟 HTTPS 主机加载 `wwwroot/index.html`(页面 URL 带按文件修改时间生成的缓存参数),向 `ControlPlaneBridge` 发类型化请求并收 JSON 应答。DevTools 默认关闭,只有显式设置 `AI_RESUME_ENABLE_WEBVIEW_DEVTOOLS=1` 或 `true` 才开启。浏览器加速键与缩放都被关闭(`AreBrowserAcceleratorKeysEnabled=false`、`IsZoomControlEnabled=false`):F5 交给页面做「刷新额度与状态」,Ctrl± / Ctrl+滚轮会改变 DPR,让点阵字失去整数倍而发糊。宿主异常进入应答信封或初始化界面前先脱敏;完整异常只保留在本地脱敏后的 GUI 日志里。已打开的窗口不会热更新,部署后必须关掉旧窗口再打开。
 
-控制面只承载自己的页面:被导航进 WebView2 的任何页面都能经 `postMessage` 调用全部 RPC(布防、改收件人、保存机器人凭据),所以外部拖放被关闭(`AllowExternalDrop=false`)、`NavigationStarting` 取消一切不在虚拟主机 `https://controlplane.airesume.local/` 上的导航、`NewWindowRequested` 一律吞掉,`WebMessageReceived` 再按 `e.Source` 核一次来源(`MainWindow.IsControlPlaneUri`),不是控制面页面发来的请求直接丢弃。
+控制面只承载自己的页面:被导航进 WebView2 的任何页面都能经 `postMessage` 调用全部 RPC(开启续跑、改收件人、保存机器人凭据),所以外部拖放被关闭(`AllowExternalDrop=false`)、`NavigationStarting` 取消一切不在虚拟主机 `https://controlplane.airesume.local/` 上的导航、`NewWindowRequested` 一律吞掉,`WebMessageReceived` 再按 `e.Source` 核一次来源(`MainWindow.IsControlPlaneUri`),不是控制面页面发来的请求直接丢弃。
 
 v2.2 的界面只回答四个问题,其余收进菜单栏:
 
-- **菜单栏**:视图(显示 Codex〔额度栏与续跑供应商〕/ 显示其他通知源〔Codex / Cline / Qoder〕/ 供应商与额度详情… / 不再扫描的目录…)、工具(刷新额度与状态 F5 / 重新扫描项目 / 连续模式 / 飞书通知设置… / 发送测试通知)、帮助(使用说明 / 关于)。快捷键 Alt+V / Alt+T / Alt+H 打开菜单,F10 聚焦菜单栏。偏好(`showCodex`、`showExtraNotify`)只存在本机 WebView2 的 `localStorage`(键 `airesume.prefs`)。连续模式不是界面偏好而是布防配置(`config.json` 的 `continuous`):菜单里的勾选只是内存里的待定选择,没动过时跟随 `arm.get` 返回的当前配置,下一次布防随 `arm.set` 生效。
-- **铭牌 + 状态灯**(一灯两行):它现在在不在干活。「监视中」要布防、引擎进程在、探测新鲜,且本用户常驻 Worker 应答 Named Pipe(有同名进程却不应答为琥珀「监视状态未核实」);Claude 登录的红/琥珀只套在 Claude 订阅周期上(`resumeTarget.providerId === 'claude-subscription'`),Codex 与走 API 凭据的 Claude Code 周期不受订阅登录影响;认不出模型族(`quota:unknown` + `model-invalid`)与账号变化一样提示「需要重新布防」。
-- **额度表**:四块含义固定的 CRT——Claude 5 小时、Claude 7 天、Claude 按模型(已用最高或已满的一条 scoped 窗口,卡在该窗口上的布防项目显示角标「N 项在等」)、DeepSeek 余额;打开「显示 Codex」时追加 Codex 第五块。窄磁贴用容器查询换短标题。
-- **续跑队列**:每行是勾选 + 序号 + 项目名/路径 + 「续跑模型 / 状态」列。项目名取目录末级;Claude 桌面端的临时工作区(末级形如 `scratch-YYYY-MM-DD-xxxxxx`、上级又有 `scratch-workspaces`,两样都要)目录名对人没有意义,改显示会话名,没有就写「临时会话」;名字的悬停给出完整会话名与目录名,第二行写「临时工作区 <目录名>」(完整路径太长,窄列里能区分两行的目录名会被截掉),完整路径在第二行的悬停里。名字取这一行所说的那个会话:未布防时是目录里最近修改的会话(`projects.list`,「最近会话」时间与勾选后预览绑定的都是它);已布防时是布防绑定的会话(`arm.get` 按会话 ID 在同一会话目录里找它自己的转录),读不到就写「临时会话」,不拿目录里别的会话(例如布防后 fork 出来的)的名字顶替。会话名先读 `sessions\<pid>.json` 的 `name`,会话已关时退回转录尾部最近一条 `custom-title`(先读 64 KiB,找不到再扩到 1 MiB),换行与控制字符换成空格、方向控制符与零宽空格去掉;读名字出错只丢名字,不丢整行。判据与读法和飞书通知共用 `ProjectNames`,`projects.list` 与 `arm.get.projects[]` 只对临时工作区附 `scratch` 与 `sessionName`,显示规则在视图模型 `AR.projectLabel` / `AR.rowLabel`;状态灯与「预览…」点名项目时同样用这个名字(会话名截到 20 字)。布防配置里的 `ProjectRef.Name` 仍是目录名:它会写进续跑引擎日志,而会话名只进消息与界面、不进日志,会话名又随时可改,不冻结进配置。项目发现每次都按文件修改时间重挑会话目录里最新的那份转录(只列目录、不读内容),索引 `project-index.json` 只用来省掉重读头部取 `cwd`:会话目录的修改时间只在增删文件时变,续写已有会话不会改它,只认它会让「最近会话」时间、排序与会话名停在旧会话上。未布防时勾选的行出现模型下拉(默认「沿用会话:最近模型」,可逐项目手选);已布防时显示固定模型(↺ 表示跟随会话)与本周期等待原因短句,悬停看完整说明与预计续跑时间。供应商下拉只在未布防且有两个以上可续跑供应商时出现在队列标题栏。布防栏给出摘要、「预览…」(只读,不执行)与布防/解除布防。
+- **菜单栏**:视图(显示 Codex〔额度栏与续跑供应商〕/ 显示其他通知源〔Codex / Cline / Qoder〕/ 供应商与额度详情… / 不再扫描的目录…)、工具(刷新额度与状态 F5 / 重新扫描项目 / 连续模式 / 飞书通知设置… / 发送测试通知)、帮助(使用说明 / 关于)。快捷键 Alt+V / Alt+T / Alt+H 打开菜单,F10 聚焦菜单栏。偏好(`showCodex`、`showExtraNotify`)只存在本机 WebView2 的 `localStorage`(键 `airesume.prefs`)。连续模式不是界面偏好而是续跑设置(`config.json` 的 `continuous`):菜单里的勾选只是内存里的待定选择,没动过时跟随 `arm.get` 返回的当前配置,下一次开启续跑随 `arm.set` 生效。
+- **铭牌 + 状态灯**(一灯两行):它现在在不在干活。「监视中」要开启续跑、引擎进程在、探测新鲜,且本用户常驻 Worker 应答 Named Pipe(有同名进程却不应答为琥珀「监视状态未核实」);Claude 登录的红/琥珀只套在 Claude 订阅周期上(`resumeTarget.providerId === 'claude-subscription'`),Codex 与走 API 凭据的 Claude Code 周期不受订阅登录影响;认不出模型族(`quota:unknown` + `model-invalid`)与账号变化一样提示「需要重新开启续跑」。
+- **额度表**:四块含义固定的 CRT——Claude 5 小时、Claude 7 天、Claude 按模型(已用最高或已满的一条 scoped 窗口,卡在该窗口上的续跑项目显示角标「N 项在等」)、DeepSeek 余额;打开「显示 Codex」时追加 Codex 第五块。窄磁贴用容器查询换短标题。
+- **续跑队列**:每行是勾选 + 序号 + 项目名/路径 + 「续跑模型 / 状态」列。项目名取目录末级;Claude 桌面端的临时工作区(末级形如 `scratch-YYYY-MM-DD-xxxxxx`、上级又有 `scratch-workspaces`,两样都要)目录名对人没有意义,改显示会话名,没有就写「临时会话」;名字的悬停给出完整会话名与目录名,第二行写「临时工作区 <目录名>」(完整路径太长,窄列里能区分两行的目录名会被截掉),完整路径在第二行的悬停里。名字取这一行所说的那个会话:未开启续跑时是目录里最近修改的会话(`projects.list`,「最近会话」时间与勾选后预览绑定的都是它);已开启续跑时是开启续跑时绑定的会话(`arm.get` 按会话 ID 在同一会话目录里找它自己的转录),读不到就写「临时会话」,不拿目录里别的会话(例如开启续跑后 fork 出来的)的名字顶替。会话名先读 `sessions\<pid>.json` 的 `name`,会话已关时退回转录尾部最近一条 `custom-title`(先读 64 KiB,找不到再扩到 1 MiB),换行与控制字符换成空格、方向控制符与零宽空格去掉;读名字出错只丢名字,不丢整行。判据与读法和飞书通知共用 `ProjectNames`,`projects.list` 与 `arm.get.projects[]` 只对临时工作区附 `scratch` 与 `sessionName`,显示规则在视图模型 `AR.projectLabel` / `AR.rowLabel`;状态灯与「预览…」点名项目时同样用这个名字(会话名截到 20 字)。续跑设置里的 `ProjectRef.Name` 仍是目录名:它会写进续跑引擎日志,而会话名只进消息与界面、不进日志,会话名又随时可改,不冻结进配置。项目发现每次都按文件修改时间重挑会话目录里最新的那份转录(只列目录、不读内容),索引 `project-index.json` 只用来省掉重读头部取 `cwd`:会话目录的修改时间只在增删文件时变,续写已有会话不会改它,只认它会让「最近会话」时间、排序与会话名停在旧会话上。未开启续跑时勾选的行出现模型下拉(默认「沿用会话:最近模型」,可逐项目手选);已开启续跑时显示固定模型(↺ 表示跟随会话)与本周期等待原因短句,悬停看完整说明与预计续跑时间。供应商下拉只在未开启续跑且有两个以上可续跑供应商时出现在队列标题栏。队列底栏给出摘要、「预览…」(只读,不执行)与开启续跑/停止续跑。
 - **右栏**两块:「Claude 登录」(有效 / 即将到期 / 令牌待续期 / 已过期 / 未登录 / 凭据位置变化 / 未核实,来自 `claude.login.status`)与「完成通知 → 飞书」(Claude Code、OpenCode 两行开关 + 飞书机器人行 + 收件人/积压/未送达)。
+- **「重新登录」按钮**(Claude 登录块末行右侧):只在被服务端拒绝、即将到期、已过期、未登录时出现(`AR.loginModel` 的 `action:'login'`;令牌待续期、凭据位置变化、未核实都没有——前者打开 Claude Code 就会续,后两者重登也解决不了)。点一下发 `claude.login.open`,宿主由 `ClaudeLoginLauncher` 以 ShellExecute 直接启动真正的 `claude.exe auth login`(先 `%USERPROFILE%\.local\bin\claude.exe`,再按 PATH 的绝对路径条目找 `claude.exe`;相对条目跳过,绝不经 `cmd.exe` 或 `claude.cmd` 垫片;参数是常量,不重定向 stdio、不读输出),Claude Code 在新的控制台窗口里打开浏览器完成订阅授权、自己写回登录文件。本窗口拉起的那个还开着时不再开第二个。这个窗口**不登记 `process_registry`、AI Resume 绝不终止它**:登记表(ADR-0002 / RUN-CONTRACT)用于 AI Resume 会监督、会终止的运行,登录窗口是用户自己的交互会话,只启动、不监督、不终止,关不关由用户决定。之后前端每 3 秒重读 `claude.login.status`(回包的 `loginFlow` 说明窗口还开着没有、退出码多少):登录文件判定恢复就停并 `refreshAll(true)` 刷一次额度,最长 10 分钟,窗口已退出、再读 2 次仍未恢复也停,重复点击不叠加定时器;窗口开着时按钮转「登录中…」并禁用,退出码非 0 说明里写退出码,退出码 0 而登录文件仍要登录时说「还没生效」——**只有登录文件判定恢复才变绿**,退出码 0 不算登录成功。找不到 `claude.exe` 或启动失败时说明行给出原因与终端 `claude` + `/login` 兜底。截图合成模式下 `claude.login.open` 只回 `started=false`,不启动任何进程。
 - **页脚**:左侧操作反馈,右侧「后台服务运行中 / 未运行 / 未核实」(`arm.get` 的 `workerRunning`)。
 - **对话框**(原生 `<dialog>`):飞书通知设置(机器人凭据 / 收件人 / 诊断通道)、续跑预览、供应商与额度详情、不再扫描的目录、关于、使用说明。
 
@@ -224,7 +226,7 @@ Worker 是 Generic Host。托管服务强制串行启动(`ServicesStartConcurren
 - `NotificationWorker`:每 15 秒扫一轮完成通知队列;
 - `ClaudeLoginReminder`:每 30 分钟检查一次 Claude Code 登录到期;
 - `BudgetGateJanitor`:每小时清理子代理预检 mod 的过期日志(30 天)、心跳(7 天)与进程中途退出留下的临时文件(1 小时),`config.json` 丢了或落后于意图时按意图重写(只补不降),组织策略开始禁止旁加载时撤下登记(ADR-0008);
-- `ResumeEngine`:每 30 秒一拍,驱动布防周期与逐项目续跑。
+- `ResumeEngine`:每 30 秒一拍,驱动续跑周期与逐项目续跑。
 
 无法识别的子命令在构造 Host 之前就被拦下(否则 `--help` 之类的笔误会悄悄起第二个常驻 Worker):帮助请求打印用法返回 0,不带前导横线的未知首参打印用法返回 2;带横线的首参仍作为宿主配置(如 `--Observation:IntervalSeconds=00:00:15`)。
 
@@ -237,23 +239,25 @@ Worker 是 Generic Host。托管服务强制串行启动(`ServicesStartConcurren
 | `app.info` | — | 版本(程序集版本前三段)、状态目录、`quotaRefreshMinutes`。 |
 | `projects.list` | — | 发现的项目(`name` / `path` / `lastUsed` / `isGit` / `isCustom`)、`elapsedMs`、`hidden`(仍然存在的不再扫描目录)。 |
 | `projects.add` | `path` | 写入 `customProjects` 并从 `hiddenProjects` 移除;目录必须存在,拒绝系统或程序自身目录。 |
-| `projects.remove` | `path` | 移出 `customProjects` 与 `selected`、加入 `hiddenProjects`;已布防且队列被移空时连带解除布防。 |
+| `projects.remove` | `path` | 移出 `customProjects` 与 `selected`、加入 `hiddenProjects`;已开启续跑且队列被移空时连带停止续跑。 |
 | `projects.restore` | `path`(可选) | 放回单个或全部不再扫描的目录。 |
 | `dialog.pickFolder` | — | 在 UI 线程弹原生选目录对话框。 |
 | `quota.get` | `force`(可选) | Claude OAuth 额度快照:`windows[]`(`name` / `label` / `status` / `usedPercent` / `windowSeconds` / `resetAtUnix` / `resetAfterSeconds` / `windowStartUnix` / `carriedForward`)、`hasData`、`allowed`、`limitReached`、`globalHasCurrentData` / `globalHasCarried` / `globalLimitReached`、`unattributedLimitReached`、`unavailableReason`、`storageWarning`。 |
 | `providers.catalog` | — | 零 token 的供应商目录与额度/余额证据(见「供应商与准入注册」)。 |
-| `claude.login.status` | — | `verdict`、`serverRejected`(usage 端点最近一次以 401 / 结构化 403 拒绝了本机令牌,且之后登录文件没再被改写:本地时间戳再新也不能显示「有效」)、`accessTokenExpiresAtUnix`、`loginExpiresAtUnix`、`subscriptionType`、`accountVerified`、`problem`;不回任何令牌、邮箱或账号 UUID。 |
-| `arm.get` | — | `armed`、`continuous`、`resumeModel`、`resumeTarget`、`cycleId`、`phase`、`sawLimited`、`selected[]`、`projectStatus[]`、`engine` / `engineText`、`probeAgeSeconds`、`probeReason`、`projects[]`、`workerRunning`(true = 有同名进程**且**本用户常驻 Worker 的 Named Pipe 在 300 毫秒内应答 pong;false = 枚举到没有同名进程,不发 ping;null = 进程枚举失败,或有同名进程但管道不应答——`notify test` / `install` 这类 CLI 子命令、别的 Windows 用户的 Worker——即核验不出,序列化时原样写出 null)。引擎判定 `engine` 先只看进程;布防中判为 `Alive` 而 `workerRunning` 为 null 时改判 `WorkerUnverified`(界面琥珀「监视状态未核实」,既不说监视中也不报红)。 |
-| `arm.set` | `armed`;布防时另带 `providerId`(缺省 `claude-subscription`)、`resumeModel`、`paths[]`、`projectModels{路径: 模型 ID 或空串}`、`continuous`、`expectCycleId`(调用方看到的当前周期,未布防为空串) | 布防见「布防:逐项目绑定会话与模型」;带 `expectCycleId` 时它必须仍等于现在的周期(未布防视为空串),否则拒绝——两个控制面窗口时,不能静默替换掉另一个窗口刚建立的周期及其已消费的中断与逐项目进度。解除布防只清 `armed` / `armCycleId`。应答同 `arm.get`,布防时可能附 `warnings[]`(提示但不阻止布防)。界面最多等 120 秒;宿主明确回错时直接显示原因(不对账:读到另一个窗口刚建立的同队列周期会被误认成这边成功);只有超时才立即、1 秒、5 秒各重读一次 `arm.get` 对账,观察到本次请求建立的周期(周期号变了且队列正是这次提交的项目)才按成功报告,否则只说“结果未确认”。成功应用 `arm.set` 的应答后,操作期间发出的旧 `arm.get` 读数作废。 |
+| `claude.login.status` | — | `verdict`、`serverRejected`(usage 端点最近一次以 401 / 结构化 403 拒绝了本机令牌,且之后登录文件没再被改写:本地时间戳再新也不能显示「有效」)、`accessTokenExpiresAtUnix`、`loginExpiresAtUnix`、`subscriptionType`、`accountVerified`、`problem`、`loginFlow{state: none / running / exited, exitCode, startedAtUnix, exitedAtUnix}`(本窗口拉起的登录窗口状态;exitedAtUnix 是第一次观察到退出的时间);不回任何令牌、邮箱或账号 UUID。 |
+| `claude.login.open` | — | 「重新登录」:拉起 `claude.exe auth login` 的控制台窗口(见上文右栏)。回 `started`、`alreadyRunning`(本窗口拉起的还开着,不再开)、`problem`(找不到 `claude.exe` 或启动失败的固定中文说明,不含路径、令牌或环境变量值)、`loginFlow`。不登记 `process_registry`,绝不终止该窗口;截图合成模式只回 `started=false`。 |
+| `arm.get` | — | `armed`、`continuous`、`resumeModel`、`resumeTarget`、`cycleId`、`phase`、`sawLimited`、`selected[]`、`projectStatus[]`、`engine` / `engineText`、`probeAgeSeconds`、`probeReason`、`projects[]`、`workerRunning`(true = 有同名进程**且**本用户常驻 Worker 的 Named Pipe 在 300 毫秒内应答 pong;false = 枚举到没有同名进程,不发 ping;null = 进程枚举失败,或有同名进程但管道不应答——`notify test` / `install` 这类 CLI 子命令、别的 Windows 用户的 Worker——即核验不出,序列化时原样写出 null)。引擎判定 `engine` 先只看进程;续跑开启时判为 `Alive` 而 `workerRunning` 为 null 时改判 `WorkerUnverified`(界面琥珀「监视状态未核实」,既不说监视中也不报红)。 |
+| `arm.set` | `armed`;开启续跑时另带 `providerId`(缺省 `claude-subscription`)、`resumeModel`、`paths[]`、`projectModels{路径: 模型 ID 或空串}`、`continuous`、`expectCycleId`(调用方看到的当前周期,未开启续跑为空串) | 开启续跑见「开启续跑:逐项目绑定会话与模型」;带 `expectCycleId` 时它必须仍等于现在的周期(未开启续跑视为空串),否则拒绝——两个控制面窗口时,不能静默替换掉另一个窗口刚建立的周期及其已消费的中断与逐项目进度。停止续跑只清 `armed` / `armCycleId`。应答同 `arm.get`,开启续跑时可能附 `warnings[]`(提示但不阻止开启续跑)。界面最多等 120 秒;宿主明确回错时直接显示原因(不对账:读到另一个窗口刚建立的同队列周期会被误认成这边成功);只有超时才立即、1 秒、5 秒各重读一次 `arm.get` 对账,观察到本次请求建立的周期(周期号变了且队列正是这次提交的项目)才按成功报告,否则只说“结果未确认”。成功应用 `arm.set` 的应答后,操作期间发出的旧 `arm.get` 读数作废。 |
 | `arm.preview` | `providerId`、`paths[]` | 只读本地会话事实:`sessionId`、`sessionModel`、`evidence`、`limitType`、`limitResetsAtUnix`、`interruptedAtUnix`、`session`、`client`、`problem`;不调用绑定、不发网络请求、不写状态。 |
 | `notifications.list` | — | 5 个通知源:`kind` / `displayName` / `isInstalled` / `isEnabled` / `configPath` / `detail` / `hookBroken` / `unverified`(探测本身失败:配置正被改写或被占用,开没开不知道,界面显示「未核实」而不是「已关闭」「未检测到」,开关画成既非开也非关的虚框,点按只重新读取)。 |
 | `notifications.setEnabled` | `kind`、`enabled` | 启用前必须能定位 `AiResume.Hook.exe`;停用不需要 Hook 文件。`NotifyIntent.Apply`:先把 `notifySources` 意图写进配置、再改客户端配置——意图也是投递端的来源过滤,写不进去就失败、开关不动;改客户端失败时再探一次实际状态(`NotificationRegistry.ProbeEnabled`),只有证明根本没生效才把这一项意图恢复原样,已部分生效或探不出时保留这次的选择,然后报错。 |
-| `notify.channel` | — | `larkCliFound`、`credentialSource`(`env` = 机器范围副本 / `keychain` = lark-cli 钥匙串)、`appIdMasked`、`legacyCredentialAvailable`、`recipientSet`、`recipientMasked`、`settingsVerified`(null = 还没有成功记录或比不出来;界面只有它为 true 才显示「可送达」)、`credentialUnreadable`(副本在却解不开:投递会拒发,界面显红)、`health{state, reason, lastAttemptOk, lastSuccessAtUnix, lastAttemptAtUnix, blockedUntilUnix, lastErrorClass, lastErrorType, lastErrorSubtype, lastErrorCode, lastLogId, backlog, dead, credentialSource, updatedAtUnix}`。 |
+| `notify.channel` | — | `larkCliFound`、`credentialSource`(`env` = 机器范围副本 / `keychain` = lark-cli 钥匙串)、`appIdMasked`、`legacyCredentialAvailable`、`recipientSet`、`recipientMasked`、`recipientName`(只属于当前 open_id,认不出为 null)、`settingsVerified`(null = 还没有成功记录或比不出来;界面只有它为 true 才显示「可送达」)、`credentialUnreadable`(副本在却解不开:投递会拒发,界面显红)、`health{state, reason, lastAttemptOk, lastSuccessAtUnix, lastAttemptAtUnix, blockedUntilUnix, lastErrorClass, lastErrorType, lastErrorSubtype, lastErrorCode, lastLogId, overdue, dead, credentialSource, updatedAtUnix}`(`overdue` 是真的卡住的条数,界面「待发」只看它)。 |
 | `notify.check` | — | 诊断结果(副本:换令牌 `tenant_token` + 机器人接口 `bot_api` + doctor;钥匙串:doctor):`ok`、`botReady`、`credentialSource`、`problem`、`checks[]`(`name` / `status` / `message`)。 |
-| `notify.credential.set` | `appId`、`appSecret` | 先用这组凭据跑 `lark-cli doctor`,机器人身份就绪才写 `feishu-bot.bin`。 |
-| `notify.credential.import` | — | 读 v2.1 遗留的 `feishu-platform.bin`,同样先经 doctor 核验再写机器范围副本。 |
+| `notify.credential.set` | `appId`、`appSecret` | 先用这组凭据真实换令牌、再经 lark-cli 调一次机器人接口,两步都过才写 `feishu-bot.bin`(ADR-0007)。 |
+| `notify.credential.import` | — | 读 v2.1 遗留的 `feishu-platform.bin`,同样先经上述两步核验再写机器范围副本。 |
 | `notify.credential.clear` | — | 删除 `feishu-bot.bin`。 |
-| `notify.recipient.set` | `openId` | 去掉全部空白后必须是 `ou_` 开头的字母数字。 |
+| `notify.recipient.set` | `openId` | 去掉全部空白后必须是 `ou_` 开头的字母数字;顺手从 `lark-cli auth list` 认名字,认不出照样保存,换了人就清掉旧名字。 |
+| `notify.recipient.resolve` | — | 已绑定却没有名字时补认一次(每个窗口一次,不进轮询);写入前核对 open_id 没变。回最新 `channel`。 |
 | `notify.recipient.detect` | — | `lark-cli auth list --json` 列出的已登录用户 `items[]`(`openId` / `userName` / `tokenStatus`)与 `filteredByApp`(保存过机器人凭据副本时只留同一应用的用户)。 |
 | `notify.test` | — | 冒烟事件入队,返回 `eventId`、`enqueuedAtUnix` 与最新 `channel`。界面先查 lark-cli、收件人与后台 Worker,缺一样就不入队。 |
 | `notify.test.status` | `eventId`、`sinceUnix` | 这一条测试事件的结局 `outcome`:`delivered`(进了已送达表)/ `dead` / `failed`(这一条真实尝试过、得到确定的条目级失败,`failure` 给出类别、错误码与 log_id;结果不明的不算,Worker 会在飞书去重窗口内重试)/ `blocked`(入队之后 Worker 看过、通道此刻仍在熔断:到期了或改过设置都不算)/ `pending`,外加最新 `channel`。与 `notify test` 同一判据(`NotifyControlPlane.TestOutcome`);界面每 5 秒问一次,最多 90 秒。 |
@@ -330,7 +334,7 @@ AI 工作没有客户端总时限。结构化 HTTP 408/504 或 `gateway_timeout`
 
 | id | 名称 | agent / kind | 凭据来源 | 能否续跑 |
 |---|---|---|---|---|
-| `claude-subscription` | Claude · Anthropic 订阅 | `claudecode` / `claude-oauth` | Claude Code 登录文件;身份 = SHA-256(`claude-subscription:` + 账号指纹),账号未核实时为空 | 可以(身份为空时不能布防) |
+| `claude-subscription` | Claude · Anthropic 订阅 | `claudecode` / `claude-oauth` | Claude Code 登录文件;身份 = SHA-256(`claude-subscription:` + 账号指纹),账号未核实时为空 | 可以(身份为空时不能开启续跑) |
 | `claude-api` | Claude · DeepSeek,或「Claude · 端点主机名」 | `claudecode` / `deepseek` 或 `anthropic-api` | Claude Code 自己的全局配置与 `settings.json` 的 `env`(其次是进程环境变量)里的 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`;只在配置了端点或密钥时出现 | 可以 |
 | `codex-official` | Codex · ChatGPT 官方 / Codex · OpenAI API 官方 / Codex · 官方(未登录) | `codex` / `chatgpt` 或 `openai-api` | 只读 `~/.codex/auth.json`(ChatGPT 登录或 OpenAI API key),不跟随 `config.toml` 的 `model_provider` | 可以 |
 | `codex-active` | 「Codex · provider ID」 | `codex` / `openai-api` | `config.toml` 当前 `model_provider` 指向的非官方、非回环、不借用 OpenAI 登录的静态第三方 provider | 可以 |
@@ -342,7 +346,7 @@ GUI 用 `providers.catalog` 并发读取全部行,只发元数据请求,不做�
 
 | 行 | 模型目录 | 额度 / 余额证据 |
 |---|---|---|
-| `claude-subscription` | `GET https://api.anthropic.com/v1/models?limit=1000`(OAuth bearer、`anthropic-beta`、`anthropic-version`、Claude Code UA;`after_id` 分页,最多 20 页) | `QuotaService` 的 OAuth usage:续跑与布防强制刷新;控制面的 `providers.catalog` 复用 1 分钟内的读数(先等在途的那次刷新完成,`GetRecentAsync`),一轮刷新只请求一次 usage 端点。快照的账号指纹必须与连接身份配对,否则显示「Claude 订阅额度未核实」 |
+| `claude-subscription` | `GET https://api.anthropic.com/v1/models?limit=1000`(OAuth bearer、`anthropic-beta`、`anthropic-version`、Claude Code UA;`after_id` 分页,最多 20 页) | `QuotaService` 的 OAuth usage:续跑与开启续跑强制刷新;控制面的 `providers.catalog` 复用 1 分钟内的读数(先等在途的那次刷新完成,`GetRecentAsync`),一轮刷新只请求一次 usage 端点。快照的账号指纹必须与连接身份配对,否则显示「Claude 订阅额度未核实」 |
 | `claude-api` | DeepSeek 端点读 `https://api.deepseek.com/models`,其它端点读 `<端点>/v1/models`(同样分页) | DeepSeek 端点读 `https://api.deepseek.com/user/balance`;其它端点读兼容 `/v1/usage` |
 | `codex-official`(ChatGPT 登录) | `https://chatgpt.com/backend-api/codex/models?client_version=<本机 Codex 版本>`,只收 `visibility=list` 的 slug | `https://chatgpt.com/backend-api/wham/usage` 的账号窗口与 `model_usage` |
 | `codex-official`(OpenAI API key)/ `codex-active` | `<base_url>/models`(`CodexAuthProbe.ProbeModelsAsync`) | 第三方读兼容 `/v1/usage`,按 CC Switch 字段优先级 `remaining` → `quota.remaining` → `balance`,默认 USD;官方 OpenAI/ChatGPT 端点没有这条第三方余额路由,额度保持未核实 |
@@ -350,11 +354,11 @@ GUI 用 `providers.catalog` 并发读取全部行,只发元数据请求,不做�
 
 模型可列不等于额度可用;任一数据源失败只降级它自己,不保留旧绿,也不拖垮其它行。观测完成后若该行的供应商/账号身份已经变化,整行作废为「查询期间供应商或账号已改变」。
 
-注册表读别人的文件一律共享读写与删除打开(`SharedFile`):`File.ReadAllText` 以 `FileShare.Read` 打开,句柄存续期间对方写不进、换不掉自己的凭据或配置。每一行各自包 try/catch,读不出只降级本行。`ProviderRegistry.Find(id)` 对两个可续跑的官方行(`claude-subscription`、`codex-official`)只构造被问到的那一行:续跑在途时每 500ms 经 `ProviderExecutionPlan.IsCurrent` 复核一次,不能顺带把 OpenCode、Codex 第三方配置与 Claude settings 全读一遍。GUI 的 `providers.catalog` 与 `quota.get` 和其它请求一样放到线程池执行:它们的同步部分要解析 `~/.claude.json`(可达数 MB)等多份配置,不能卡住窗口消息泵。布防时目录没读出来、而凭据本身有问题(需 `/login`、令牌待续期)时,报出真实原因,而不是「请刷新后重试」;Claude 订阅目标的模型认不出模型族(fable / opus / sonnet / haiku 之外)时拒绝布防(跟随会话的退回默认模型并提示),免得按模型额度永远核实不了而静默等待。
+注册表读别人的文件一律共享读写与删除打开(`SharedFile`):`File.ReadAllText` 以 `FileShare.Read` 打开,句柄存续期间对方写不进、换不掉自己的凭据或配置。每一行各自包 try/catch,读不出只降级本行。`ProviderRegistry.Find(id)` 对两个可续跑的官方行(`claude-subscription`、`codex-official`)只构造被问到的那一行:续跑在途时每 500ms 经 `ProviderExecutionPlan.IsCurrent` 复核一次,不能顺带把 OpenCode、Codex 第三方配置与 Claude settings 全读一遍。GUI 的 `providers.catalog` 与 `quota.get` 和其它请求一样放到线程池执行:它们的同步部分要解析 `~/.claude.json`(可达数 MB)等多份配置,不能卡住窗口消息泵。开启续跑时目录没读出来、而凭据本身有问题(需 `/login`、令牌待续期)时,报出真实原因,而不是「请刷新后重试」;Claude 订阅目标的模型认不出模型族(fable / opus / sonnet / haiku 之外)时拒绝开启续跑(跟随会话的退回默认模型并提示),免得按模型额度永远核实不了而静默等待。
 
 续跑准入的额度结论由 `ProviderCatalogService.CheckModelsAsync(target, models)` 给出:一次供应商观测,按模型逐个评估,同账号的多个项目共用这一份实时证据。
 
-- 目标无效、连接不存在、agent 改变,或账号身份确实变了 → `provider-changed`(需重新布防)。
+- 目标无效、连接不存在、agent 改变,或账号身份确实变了 → `provider-changed`(需重新开启续跑)。
 - 身份为空(Claude Code 全局配置里没有一致的 `oauthAccount`,与访问令牌在不在无关)→ `identity-unverified`,`Detail` 为凭据原因码(多为 `account_unverified`;注册表读登录抛意外异常时为 `unreadable`)。身份在、但 Claude 订阅凭据暂不可用 → `credentials-unavailable`,`Detail` 为原因码:没有访问令牌(`no_credentials` 未登录、`login_expired` 含刷新被拒后被清空、`credential_store_moved` 凭据挪进 Windows 凭据管理器)、`token_expired`、登录到期、缺到期时间,或登录文件这次读不出(`unreadable`)。二者都只等待。
 - 模型目录这次没读出来 → `model-unverified`,`Detail = catalog-unverified`(界面「模型目录未核实」);目录读出来了、模型确实不在 → `model-unverified`,`Detail = absent`(界面「模型不在当前目录」)。
 - Claude 订阅:`QuotaResumeProbe.Evaluate`(见下)。Codex 官方 ChatGPT:`ProviderCatalogService.EvaluateChatGpt`——账号任一窗口或附加限额打满、`spend_control` 命中、或目标模型在 `model_usage` 里标为不可用 → `limited`;账号窗口全部 allowed 且 0 ≤ 百分比 < 100、无未归因限流、目标模型未被列为不可用 → `ok`;无数据、格式未核实或任一窗口缺百分比 → `unknown`。`model_usage` 只枚举有过记录的模型,没列出不算不可用。
@@ -369,17 +373,17 @@ GUI 用 `providers.catalog` 并发读取全部行,只发元数据请求,不做�
 - 其余 → `unknown`,`Detail` 只含窗口名与状态码(如 `five_hour:carried`、`seven_day:missing`、`weekly_scoped:Opus:no-percent`)。
 - 禁止以 CLI/Haiku 探测成功代替目标模型额度恢复:CLI 证据不能为目标模型建立限流或可用事实。
 
-### 布防:逐项目绑定会话与模型
+### 开启续跑:逐项目绑定会话与模型
 
-`arm.set` 布防时依次:
+`arm.set` 开启续跑时依次:
 
 1. `ResumeBindingService.BindAsync` → `ProviderCatalogService.BindWithCatalogAsync(providerId, 默认模型)`:供应商必须存在、agent 为 `claudecode` 或 `codex`、身份非空,默认模型必须在本次已核实的实时目录里;得到固定的 `ResumeTarget` 与这份目录。
-2. `ResumeSessionCatalog.Bind`:为每个选中项目绑定最近修改的原生会话 UUID(见「会话边界」);任一项目没有可核实的会话,整次布防失败。
+2. `ResumeSessionCatalog.Bind`:为每个选中项目绑定最近修改的原生会话 UUID(见「会话边界」);任一项目没有可核实的会话,整次开启续跑失败。
 3. `ResumeBindingService.ChooseModel` 逐项目选模型:手选 > 会话最近模型 > 目标默认(规则见 `ProjectRef.modelSource`)。
-4. 用 `ProviderExecutionPlan.Create(…, ExecutionPurpose.Arm)` 把每个项目的执行计划完整走一遍(不 spawn,不检查会话占用与令牌剩余寿命):Codex 未登录、组织/管理配置锁不住等问题在布防时就暴露,而不是等到额度恢复那一刻。
-5. 会话正开在客户端、会话模型不在目录时只返回 `warnings`,不阻止布防;最后复核供应商身份未在布防期间改变。
+4. 用 `ProviderExecutionPlan.Create(…, ExecutionPurpose.Arm)` 把每个项目的执行计划完整走一遍(不 spawn,不检查会话占用与令牌剩余寿命):Codex 未登录、组织/管理配置锁不住等问题在开启续跑时就暴露,而不是等到额度恢复那一刻。
+5. 会话正开在客户端、会话模型不在目录时只返回 `warnings`,不阻止开启续跑;最后复核供应商身份未在开启续跑期间改变。
 
-`ControlPlaneBridge` 随后在配置锁内比对:布防期间 `config.json` 若被改过就拒绝(「布防期间设置已改变,请重试」);否则写入 `selected`(带会话与模型)、`resumeTarget`、`resumeModel`、`enabled=true`、`armed=true`、新 `armCycleId` 与 `continuous`。模型目录升级不重写当前周期,下次布防重新选择。`arm.preview` 只读本地会话事实,不调用绑定、不发网络请求、不写状态。
+`ControlPlaneBridge` 随后在配置锁内比对:开启续跑期间 `config.json` 若被改过就拒绝(「开启续跑期间设置已改变,请重试」);否则写入 `selected`(带会话与模型)、`resumeTarget`、`resumeModel`、`enabled=true`、`armed=true`、新 `armCycleId` 与 `continuous`。模型目录升级不重写当前周期,下次开启续跑重新选择。`arm.preview` 只读本地会话事实,不调用绑定、不发网络请求、不写状态。
 
 ### 逐项目准入的四个维度
 
@@ -400,7 +404,7 @@ GUI 用 `providers.catalog` 并发读取全部行,只发元数据请求,不做�
 每 30 秒一拍(ResumeEngine.RunOnceAsync,单航班;上一拍未完就跳过)
   |
   +- 先对账进程门禁:pendingCancellationRunId / activeRunId 仍存活或无法核验 → 本拍结束
-  +- 未布防 → 空转;armCycleId 换代 → CheckerCycle.Initialize 重置周期状态
+  +- 未开启续跑 → 空转;armCycleId 换代 → CheckerCycle.Initialize 重置周期状态
   +- 遗留失败/停止/running → 锁存 blocked;一次性周期已 done 但未解除 → 只补做解除
   +- 未到探测节奏(有项目待续跑时 4 分钟,否则 probeIntervalMinutes)→ 空转
   v
@@ -410,7 +414,7 @@ ProviderResumeProbe:本地会话事实 + 一次供应商观测
 CheckerCycle.OnProbe:逐项目更新 projectStatus / projectNotes
   |   (随后 ResumeEngine 写 resume.probe.evaluated 日志,并按需写续跑提醒)
   |
-  +- 没有可启动的项目 → 保持监视;一次性周期且全部项目完成 → 锁内提交完成并解除布防
+  +- 没有可启动的项目 → 保持监视;一次性周期且全部项目完成 → 锁内提交完成并停止续跑
   +- 有「待续跑且准入」的项目 → 续跑一轮(串行):
         按 selected 顺序取第一个可启动项目
           → 最终门禁(重读会话尾部与占用)
@@ -430,16 +434,16 @@ CheckerCycle.OnProbe:逐项目更新 projectStatus / projectNotes
 
 - **待续跑**:会话尾部是限额中断,且该中断 uuid 不在 `consumedInterruptions` 里;没有会话证据的项目(Codex)沿用旧语义,观测到它的模型受限即待续跑。已完成的项目在连续模式下再次被打断会重新入队;一次性模式下每个项目最多续一次。
 - **已在别处继续**:曾经待续跑,而会话尾部已有新的真实应答(证据变为 `clear`)→ `continued-elsewhere`,视为完成——用户已在桌面、终端或手机上自己续上;或者中断之后同目录新开的会话接着干了(证据 `superseded`)→ 同样记 `continued-elsewhere`,`projectNotes` 的 `detail=other-session`,界面写「已在别的会话继续」。后者不再自动续旧会话:旧上下文去改已经变化的工作树,可能重做或回退刚完成的工作;仍要续它就自己在客户端里打开。看到 `superseded` 时(取证或最终门禁)这次中断的 uuid 随即记进 `consumedInterruptions`:那个新会话之后被删、或某一拍读不到,旧会话的尾部仍是这条中断,也不会被重新判成待续跑(连续模式下尤其如此)。
-- 存在「待续跑且三维都放行」的项目 → `StartResuming`;一次性周期全部项目完成(`success` 或 `continued-elsewhere`)→ `CompleteCycle`;其它情况保持监视。从未被打断的项目会让一次性周期继续守着:宁可多守一会儿,也不能在它稍后被打断时已经解除布防。
+- 存在「待续跑且三维都放行」的项目 → `StartResuming`;一次性周期全部项目完成(`success` 或 `continued-elsewhere`)→ `CompleteCycle`;其它情况保持监视。从未被打断的项目会让一次性周期继续守着:宁可多守一会儿,也不能在它稍后被打断时已经停止续跑。
 - 上次「未启动」的原因在下一次真正尝试前一直保留在 `projectNotes` 里,额度放行不等于那个原因已经消失。
 
 **未启动不锁周期**:会话刚被打开或同目录有会话在跑(`session-in-use` / `cwd-busy` / `session-unverified`)、会话尾部变了或读不出(`evidence-changed` / `evidence-unverified`)、访问令牌剩余不足 45 分钟(`token-expiring`)、执行条件未核实(`execution-unverified`)、启动前配置变化(`configuration-changed`)、执行器或项目目录不存在(`no-claude`)——这些都发生在 spawn 之前,没有 RunId、没有副作用:只撤销精确预登记、记 `not-started:<原因>`(原因与说明写进 `projectNotes`,不改 `projectStatus`)、本轮跳过该项目,下一拍重新评估。其中不会自己好的原因(`no-claude`、`execution-unverified`)同一项目连续出现第 3 次起发飞书提醒(`resume-not-started`,按周期|项目|原因去重,所以只发一次;第 3 次写入失败时第 4 次补发),免得一整夜静默重试、第二天才在界面上看到。最终门禁发现会话已经被续上(或同目录新开的会话接着干了)时直接记 `continued-elsewhere`;发现项目已被移出队列或这个项目的执行身份变化时重新读取队列或重新取证。
 
-**启动后的失败仍阻断自动重放**(ADR-0002):进程一旦 spawn,除 `success`、`limited`、`continued-elsewhere` 外的任何结果都锁存本周期(`replayBlocked`,`phase=blocked`),必须解除并重新布防。续跑后又被判限流时这个项目回到等待,本轮跳过它与同模型的其它项目(它们凭的是同一份刚被实际请求推翻的额度证据,误判时不按项目数成倍空跑——每次空跑都会往用户会话里追加一条续跑提示和一条限流记录),继续别的模型的项目;「额度说可用、一跑就被限流」按项目计数(`CheckerState.projectLimitedRefires`,这个项目成功一次即清零;升级前只有全周期计数时,第一次按项目记以它为起点),同一项目连续 6 次则记为 `error` 并锁存,防止误判死循环。旧版是全周期一个计数、限流即结束本轮:排在队首、反复误判的项目会把别的模型的项目一直饿着,别的项目的成功还会把它清零。
+**启动后的失败仍阻断自动重放**(ADR-0002):进程一旦 spawn,除 `success`、`limited`、`continued-elsewhere` 外的任何结果都锁存本周期(`replayBlocked`,`phase=blocked`),必须停止并重新开启续跑。续跑后又被判限流时这个项目回到等待,本轮跳过它与同模型的其它项目(它们凭的是同一份刚被实际请求推翻的额度证据,误判时不按项目数成倍空跑——每次空跑都会往用户会话里追加一条续跑提示和一条限流记录),继续别的模型的项目;「额度说可用、一跑就被限流」按项目计数(`CheckerState.projectLimitedRefires`,这个项目成功一次即清零;升级前只有全周期计数时,第一次按项目记以它为起点),同一项目连续 6 次则记为 `error` 并锁存,防止误判死循环。旧版是全周期一个计数、限流即结束本轮:排在队首、反复误判的项目会把别的模型的项目一直饿着,别的项目的成功还会把它清零。
 
 ### 最终门禁、执行与提醒
 
-每个项目启动前,`beforeStart` 回调重新读取配置并确认:仍然布防且周期未变、项目仍在队列里、**这个项目自己的**执行身份(`ResumeTarget.ProjectIdentity`:目标的供应商/账号/agent/默认模型、续跑提示与权限开关,加上本项目的路径、会话与有效模型)未变;对 Claude 的限额中断还要重读会话尾部——必须仍是本次要续的那一条中断(uuid 相同)、同目录没有中断后新开并接着干活的会话,且此刻没有任何客户端打开它。全部通过才 `PrepareActiveRun`,把 `running`、精确 RunId 与中断 uuid 一次性落盘。运行中的存续条件(`shouldContinue`)同样只比较这个项目的执行身份:队列里别的项目被移除或改模型,不会把正在跑的项目杀掉、锁死周期;取证阶段仍用全队列身份(`ResumeTarget.Identity`),变了就丢弃证据重新取证。
+每个项目启动前,`beforeStart` 回调重新读取配置并确认:仍然开启续跑且周期未变、项目仍在队列里、**这个项目自己的**执行身份(`ResumeTarget.ProjectIdentity`:目标的供应商/账号/agent/默认模型、续跑提示与权限开关,加上本项目的路径、会话与有效模型)未变;对 Claude 的限额中断还要重读会话尾部——必须仍是本次要续的那一条中断(uuid 相同)、同目录没有中断后新开并接着干活的会话,且此刻没有任何客户端打开它。全部通过才 `PrepareActiveRun`,把 `running`、精确 RunId 与中断 uuid 一次性落盘。运行中的存续条件(`shouldContinue`)同样只比较这个项目的执行身份:队列里别的项目被移除或改模型,不会把正在跑的项目杀掉、锁死周期;取证阶段仍用全队列身份(`ResumeTarget.Identity`),变了就丢弃证据重新取证。
 
 与原生能力分工(上游盘点见 ADR-0006 §3):仍打开着的交互会话交给 Claude Code 原生的 `autoContinueAtUsageLimit`;它不覆盖 Remote Control 会话、重置超过 24 小时的周额度、已关闭的会话与 `-p`。AI Resume 对开着的会话不重复续跑;额度恢复(中断记录的重置时间,缺失时按中断时间)10 分钟后会话仍开着、尾部仍是那条中断,就飞书提醒一次。
 
@@ -451,7 +455,7 @@ CheckerCycle.OnProbe:逐项目更新 projectStatus / projectNotes
 | `resume-started` | 监控循环第一次询问时(进程已经起来);写入失败下次询问再试 | 每个周期 × 项目 × 中断一次 |
 | `resume-succeeded` / `resume-failed` | 已 spawn 的项目结束且结果不是 `limited` | 每个周期 × 项目 × 运行 × 状态一次 |
 | `credentials-unavailable` | 项目额度结论为 `credentials-unavailable` 或 `identity-unverified`(`detail` 为原因码,文案按原因给处理办法) | 每个周期每个原因每 4 小时一次 |
-| `provider-changed` | 账号身份变化,需要重新布防 | 每个周期一次 |
+| `provider-changed` | 账号身份变化,需要重新开启续跑 | 每个周期一次 |
 | `resume-not-started` | 同一项目连续 3 次因同一个不会自己好的原因(`no-claude` / `execution-unverified`)没能启动 | 每个周期 × 项目 × 原因一次 |
 | `login-expiring` / `login-expired` | `ClaudeLoginReminder` 的到期阈值;登录被 Claude Code 清空(到期时间消失)时为每天一次的 `login-expired` | 每个登录到期时间 × 阈值一次;清空的登录每个本地日一次 |
 
@@ -461,9 +465,9 @@ CheckerCycle.OnProbe:逐项目更新 projectStatus / projectNotes
 
 ### 安全门禁与恢复
 
-项目行状态只属于当前布防周期。一次性周期把最终结果留在 SQLite 里供诊断,但 Worker 一自动解除布防,界面就不再把它当作当前状态展示;连续模式保持布防,可以继续显示本周期进度。`arm.get` 在持有 `config.json.write.lock` 时同时抓取配置与严格读取的 SQLite 状态,所以看不到「周期状态已 done、一次性解除尚未写进配置」的中间提交。手动刷新、30 秒轮询、布防与解除都会重读并重绘引擎摘要和每个项目行。已知的本地失败与未知状态码都按失败归类并给出中文说明,不会以中性的原始码呈现。
+项目行状态只属于当前续跑周期。一次性周期把最终结果留在 SQLite 里供诊断,但 Worker 一自动停止续跑,界面就不再把它当作当前状态展示;连续模式保持开启续跑,可以继续显示本周期进度。`arm.get` 在持有 `config.json.write.lock` 时同时抓取配置与严格读取的 SQLite 状态,所以看不到「周期状态已 done、一次性解除尚未写进配置」的中间提交。手动刷新、30 秒轮询、开启续跑与解除都会重读并重绘引擎摘要和每个项目行。已知的本地失败与未知状态码都按失败归类并给出中文说明,不会以中性的原始码呈现。
 
-`activeRunId` 与 `pendingCancellationRunId` 是跨周期的安全门禁。匹配上的或无法核验的自有进程会阻止任何新的续跑;只有现有 RunId 被证明已消失或不匹配时才清理。逐项目模式下,触发本轮的那份证据在有项目真正 spawn 之前一直有效(没能启动的项目不消耗它);任何项目 spawn 之后,下一个项目启动前都会强制重新取证,并在这个异步边界之后复核布防周期、执行身份与当前队列。相关窗口打满、只有 CLI 证据、主窗口只有承接读数、快照不可用或取证异常,都只让对应项目(或本轮)回到等待,不会启动下一个进程。选中的项目必须有原生会话绑定;完成提交在配置锁内复核最新队列,刚有新项目加入时不会把尚未完成的队列提交成 done 或解除布防。解除布防或移除项目会按精确 RunId 请求终止,终止未确认时保留门禁。续跑输出只把结构化的 `rate_limit_event.rate_limit_info.status` 当作可重试的额度证据;Write/Edit/Bash 之后、未知工具活动之后、NDJSON 损坏或出现非对象行之后的限流事件,一律变成 `limited-side-effects` 并锁存周期,明确只读的工具之后才允许回到额度等待。恢复出的一次性 `phase=done + armed=true` 状态只补做解除布防,绝不再探测或重放整轮。一个没有终止证据就消失的 `activeRunId` 记为 `exit-null`(未确认完成);只有已确认的 `pendingCancellationRunId` 退出才记为 `stopped`。控制面把匹配上的旧周期运行明确报告为仍在运行、把无法核验的报告为未确认,而不是把新布防的周期说成「等待初始化」。解除布防时对账照常进行;Worker 不在仍是布防状态下优先级最高的告警。
+`activeRunId` 与 `pendingCancellationRunId` 是跨周期的安全门禁。匹配上的或无法核验的自有进程会阻止任何新的续跑;只有现有 RunId 被证明已消失或不匹配时才清理。逐项目模式下,触发本轮的那份证据在有项目真正 spawn 之前一直有效(没能启动的项目不消耗它);任何项目 spawn 之后,下一个项目启动前都会强制重新取证,并在这个异步边界之后复核续跑周期、执行身份与当前队列。相关窗口打满、只有 CLI 证据、主窗口只有承接读数、快照不可用或取证异常,都只让对应项目(或本轮)回到等待,不会启动下一个进程。选中的项目必须有原生会话绑定;完成提交在配置锁内复核最新队列,刚有新项目加入时不会把尚未完成的队列提交成 done 或停止续跑。停止续跑或移除项目会按精确 RunId 请求终止,终止未确认时保留门禁。续跑输出只把结构化的 `rate_limit_event.rate_limit_info.status` 当作可重试的额度证据;Write/Edit/Bash 之后、未知工具活动之后、NDJSON 损坏或出现非对象行之后的限流事件,一律变成 `limited-side-effects` 并锁存周期,明确只读的工具之后才允许回到额度等待。恢复出的一次性 `phase=done + armed=true` 状态只补做停止续跑,绝不再探测或重放整轮。一个没有终止证据就消失的 `activeRunId` 记为 `exit-null`(未确认完成);只有已确认的 `pendingCancellationRunId` 退出才记为 `stopped`。控制面把匹配上的旧周期运行明确报告为仍在运行、把无法核验的报告为未确认,而不是把新开启续跑的周期说成「等待初始化」。停止续跑时对账照常进行;Worker 不在仍是续跑状态下优先级最高的告警。
 
 IPC、观察与续跑服务启动前,Worker 先对遗留的进程登记跑 `RecoverAsync`;托管服务被显式锁定为串行启动,配置无法绕过这道门。恢复出的 `starting` 运行若登记仍然匹配,就推进为 `running` 而不再 spawn;证据无法核验时保持 `starting` 并保留运行键。进程监督一直持有 Windows Job Object 句柄,直到 `QueryInformationJobObject` 报告 `ActiveProcesses=0`。当前进程拥有该 Job 时,编排器与 `ResumeEngine` 都以监督器状态为准,而不是只看登记里的外层 PID;外层包装已退出、后代仍活着属于正常的 `Alive`,取消时先 `TerminateJobObject` 再释放句柄。GUI 没有 Job 句柄,所以外层 PID 消失的现有登记在 GUI 里报告为未核实,而不是已完成。当前依赖图里没有等价的 Job 封装,这仍是对 `kernel32` 的薄 P/Invoke 扩展。`Process.Start` 不能创建挂起进程,因此 Start 与 Assign 之间存在一个已记录的窄崩溃窗口:先持久化精确 PID、立即请求取消、在确认终止前保留所有权,而不是删除登记行。`ProcessStartResult` 的每个消费者都把「`Started=true` 但错误码非空」当作结果不明的启动,必须先取消,不能变成 `running`。
 
@@ -480,7 +484,8 @@ RunContract 的启动驱动同时是每个 RunId 的启动/取消串行化边界
 计划创建时先对相关配置文件(Claude:`<配置根>\settings.json` / `settings.local.json`、`%ProgramFiles%\ClaudeCode\managed-settings.json` 与项目 `.claude\settings.json` / `settings.local.json`;Codex:`<CODEX_HOME>\config.toml` / `managed_config.toml`、`%ProgramData%\OpenAI\Codex\config.toml`,以及项目目录与其各级上级目录的 `.codex\config.toml`)取只读共享句柄(`ExecutionConfigLease`),整个运行期间阻止它们被改写或替换,验证期间存在性变化即拒绝;Claude 的全局配置(`.claude.json` / `.config.json`)由 Claude Code 频繁改写,不纳入租约。随后复核供应商身份与 agent 未变、`resumeModel` 仍等于目标默认模型、项目有效模型是安全 ID、原生会话仍归属该项目(`ResumeSessionCatalog.Matches`)、执行器已安装。
 
 - **Claude**:spawn 前(`ExecutionPurpose.Spawn`)要求会话空闲,否则抛 `ResumeDeferredException`(`session-in-use` / `cwd-busy` / `session-unverified`);订阅凭据的访问令牌剩余寿命必须 ≥ 45 分钟(`ProviderExecutionPlan.MinimumTokenLifetime`),否则 `token-expiring`——子进程拿到的是启动那一刻的令牌,没有 refresh token,无法自行续期;45 分钟门槛只保证启动时充足,超长续跑仍可能中途令牌过期(已知缺口,见 ADR-0006 §5)。原生的 `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` 阻止 settings 改写连接,而普通权限与 hooks 照常加载;组织/动态管理策略无法核实时拒绝执行。连接经环境变量固定:`ANTHROPIC_BASE_URL` 为该行端点;订阅行注入当前访问令牌到 `CLAUDE_CODE_OAUTH_TOKEN`,`claude-api` 行按来源注入 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`,其余凭据变量置空。参数为 `--resume <UUID> -p <提示词> --model <项目模型> --output-format stream-json --verbose`(`skipPermissions` 为真时追加 `--dangerously-skip-permissions`);stream-json 的 `system/init` 报告的模型必须等于该项目的有效模型,否则不算成功,记为 `exit-null`(未确认完成)并锁存本周期。权限模式不额外传参:Claude Code 按用户自己的 settings 运行,AI Resume 既不提权也不降权。
-- **Codex**:本机 Codex 版本必须恰为 0.148.0(原生会话独占锁按这个固定上游核实过),且 `<CODEX_HOME>\managed_config.toml` 必须存在并被配置租约持有(管理配置的存在性要能锁定),否则执行条件未核实——这两项在布防时就会检查。官方账号用 `-c model_provider="openai" -c openai_base_url=<该认证方式的官方端点>` 覆盖,并把 `OPENAI_BASE_URL` 钉成同一官方端点,完全不传凭据:Codex 自己读 `auth.json`。第三方静态 provider 保留原 provider ID,用 `-c` 覆盖端点/wire/认证引用,密钥与请求头只经环境变量(`AI_RESUME_PROVIDER_KEY`、`AI_RESUME_HEADER_<n>`)传递;复杂的认证/查询参数/配置层(项目或管理配置覆盖模型连接、活动 profile 自带 `model_provider`、`active_profile` / `profile_v2`、自定义会话存储、未知 provider 字段)一律拒绝。参数为 `exec resume <UUID> <提示词> --model <项目模型> --json --skip-git-repo-check`。Codex 错误 JSONL 没有结构化限流码:任何错误、重路由、未知或损坏事件都阻断重放。
+- **组织管理约束**(`ClaudeHostProvider.Validate`,开启续跑与 spawn 前都查):托管设置、注册表策略或内容非空的 `remote-settings.json` 存在时拒绝固定供应商。`remote-settings.json` 是 Claude Code 缓存组织远程设置的文件,没有组织设置时也写一个空对象 `{}`(第一次真实续跑时续跑进程自己就会写出来),所以空对象不算,读不出或解析不了按有。
+- **Codex**:本机 Codex 版本必须恰为 0.148.0(原生会话独占锁按这个固定上游核实过),且 `<CODEX_HOME>\managed_config.toml` 必须存在并被配置租约持有(管理配置的存在性要能锁定),否则执行条件未核实——这两项在开启续跑时就会检查。官方账号用 `-c model_provider="openai" -c openai_base_url=<该认证方式的官方端点>` 覆盖,并把 `OPENAI_BASE_URL` 钉成同一官方端点,完全不传凭据:Codex 自己读 `auth.json`。第三方静态 provider 保留原 provider ID,用 `-c` 覆盖端点/wire/认证引用,密钥与请求头只经环境变量(`AI_RESUME_PROVIDER_KEY`、`AI_RESUME_HEADER_<n>`)传递;复杂的认证/查询参数/配置层(项目或管理配置覆盖模型连接、活动 profile 自带 `model_provider`、`active_profile` / `profile_v2`、自定义会话存储、未知 provider 字段)一律拒绝。参数为 `exec resume <UUID> <提示词> --model <项目模型> --json --skip-git-repo-check`。Codex 错误 JSONL 没有结构化限流码:任何错误、重路由、未知或损坏事件都阻断重放。
 
 固定上游证据与兼容边界见 [ADR-0004](adr/0004-provider-bound-resume.md)。
 
@@ -498,9 +503,9 @@ RunContract 的启动驱动同时是每个 RunId 的启动/取消串行化边界
 |---|---|---|
 | agent | 本地执行器、工具与原生会话实现 | 可续跑:`claudecode`、`codex`;`opencode` 只出现在只展示余额的 DeepSeek 行 |
 | 供应商 | 远端端点、凭据来源与协议映射 | `ProviderRegistry` 的行:`claude-subscription`、`claude-api`、`codex-official`、`codex-active`、`deepseek` |
-| 模型 | 发给供应商的模型 ID | 布防时从该供应商的**实时目录**逐项目确定,冻结在 `ProjectRef.modelId` |
+| 模型 | 发给供应商的模型 ID | 开启续跑时从该供应商的**实时目录**逐项目确定,冻结在 `ProjectRef.modelId` |
 
-布防固定的是供应商、账号身份与 agent(`ResumeTarget`),外加每个项目的原生会话 UUID 与模型;供应商、账号或端点改变都必须重新布防,不自动换供应商重放。共用同一模型的项目共享同一份额度观测、排队串行,每个启动前都重新核验——「项目 A、B 共用模型 A」就是两个项目各自把有效模型设为 A。
+开启续跑时固定的是供应商、账号身份与 agent(`ResumeTarget`),外加每个项目的原生会话 UUID 与模型;供应商、账号或端点改变都必须重新开启续跑,不自动换供应商重放。共用同一模型的项目共享同一份额度观测、排队串行,每个启动前都重新核验——「项目 A、B 共用模型 A」就是两个项目各自把有效模型设为 A。
 
 Claude Code 走兼容 Anthropic 协议的 DeepSeek 端点是合法组合:当 Claude Code 自己的配置把 `ANTHROPIC_BASE_URL` 指向 `api.deepseek.com` 时,它出现为可续跑的 `claude-api` 行(「Claude · DeepSeek」)。这与 OpenCode 的 DeepSeek 账户是两回事:AI Resume 绝不把 OpenCode 的密钥挪给 Claude Code 用。
 
@@ -605,11 +610,11 @@ Claude Code 事件额外记录结构化短值:`hookEvent`、`promptId`、`error`
 
 - **直接启动 `lark-cli.exe`,绝不经 `cmd.exe`**:先找 `%APPDATA%\npm`(npm 全局包的官方位置),再按 PATH 逐个目录找;每个目录先认包内的 `node_modules\@larksuite\cli\bin\lark-cli.exe`,再认独立的 `lark-cli.exe`;PATH 里的相对路径条目一律跳过(会按 Worker 当前目录解析,而子进程环境里有机器人访问令牌);找不到即通道级 `launch_failed`。经 `cmd.exe /c` 调 npm 垫片会在换行处截断多行 `--text`,`--idempotency-key` 因此从未送达(2026-10-30 实证)。命令为 `lark-cli im +messages-send --as bot --user-id <open_id> --text <正文> --idempotency-key <eventId> --format json`;eventId 是 16 位十六进制,直接作为飞书幂等键(服务端一小时内去重)。子进程设 `LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1` 与 `LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1`,stdout/stderr 只剩信封。
 - **凭据**:Worker 以 S4U 计划任务跑在会话 0,lark-cli 每次 `--as bot` 都要用 CurrentUser DPAPI 解自己钥匙串里的 appSecret,在会话 0 间歇失败(2026-10-14 以来占投递失败的 96%)。所以 GUI 在交互会话里把机器人凭据另存一份 **LocalMachine** DPAPI 副本 `state\secrets\feishu-bot.bin`,lark-cli 的 env 凭据来源只接受现成令牌、不会拿 App Secret 去换(给它 `LARKSUITE_CLI_APP_SECRET` 必报 `no tat available from credential source "env"`,ADR-0007 用假值实验查证;v2.2 当初「dry-run 证实」不成立),因此 Worker 读出副本后由 `FeishuTenantToken` 自己向 `POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal` 换令牌(只换令牌、只用于 bot;不跟随重定向;代理只认 `HTTPS_PROXY` / `NO_PROXY`,与 Go 的 ProxyFromEnvironment 一致——不读 `ALL_PROXY`,解析不出或 scheme 不支持就直连,绝不落回 .NET 默认代理(Windows 上即 WinINet 系统代理)),只经官方环境变量交给 lark-cli:`LARKSUITE_CLI_APP_ID`、`LARKSUITE_CLI_TENANT_ACCESS_TOKEN`、`LARKSUITE_CLI_BRAND=feishu`、`LARKSUITE_CLI_STRICT_MODE=bot`,子进程里先删掉继承来的全部凭据类变量(`APP_ID`、`APP_SECRET`、`TENANT_ACCESS_TOKEN`、`USER_ACCESS_TOKEN`、`DEFAULT_AS`、`AUTH_PROXY`;钥匙串路径与 `auth list` 同样先删),并让 lark-cli 用 AI Resume 自有的空配置目录 `state\lark-cli\`(`LARKSUITE_CLI_CONFIG_DIR`),从结构上碰不到用户配置引用的 CurrentUser 钥匙串(env 令牌优先于钥匙串,实验查证;空配置目录下照样能发)。令牌只在进程内存里按「同一组凭据、剩余 ≥ 5 分钟」复用(飞书令牌最长 2 小时,剩余不足 30 分钟时再换才会发新令牌),不落盘;缓存的令牌被飞书判无效时作废、重换一次再发(同一幂等键)。换令牌失败或副本解不开时不启动 lark-cli,**绝不**退回把 App Secret 放进环境变量,也不静默改用钥匙串。没有副本时退回 lark-cli 自己的钥匙串,日志与界面如实标出 `credentialSource`(`env` = 副本换令牌后注入 / `keychain`)。
-- **结果解析**:同时解析 stdout 与 stderr 两种信封(`code`、`log_id`、`retryable`、`retry_after`、`message_id`),由 `NotifyClassifier` 按 lark-cli 1.0.81 的错误契约分类:`confirmation_required`(exit 10,绝不自动 `--yes`)、`keychain_unavailable`、`rate_limit`、`network` / `network_timeout`、`auth_config`、`permission_or_recipient`,以及找不到或启动不了 lark-cli 的 `launch_failed`,属于通道级故障;换令牌这一步的失败由 `NotifyClassifier.ClassifyTokenExchange` 归类,一律通道级、结果明确(消息没发出去):已知凭据错误码(10003、10012、10013、10014)→ `auth_config`,网络与 5xx → `network`,超时 → `network_timeout`,429 / 99991400 → `rate_limit`,其余(未识别的错误码、9499、跳转或拦截页、读应答时的意外异常)→ `token_unexpected`,副本解不开 → `credential_unreadable`;日志 `errType=tenant_token`、细类 `errSubtype`(如 `server_error:http_502@direct`)区分换令牌失败与发消息失败,并写进健康文件;注入了令牌 lark-cli 却报 `token_missing`(不再读这个变量)→ `cli_contract`;`invalid_message`(参数/策略类)是条目级永久失败;其余未知错误(`unknown`)与投递异常是条目级可重试失败。退出码 0 但 stdout 不是单个信封时按已送达处理(`sent_unverified`):lark-cli 用 0 表示发送成功,当失败重试会在幂等窗口之外真的重复送达。超时与传输中断结果不明,重试沿用同一个幂等键,首次不明 55 分钟后不再重发(`outcome_unknown` 进死信)。
+- **结果解析**:同时解析 stdout 与 stderr 两种信封(`code`、`log_id`、`retryable`、`retry_after`、`message_id`),由 `NotifyClassifier` 按 lark-cli 的错误契约分类(1.0.81 录制,已对 1.0.98 源码核对;1.0.95 起钥匙串失败报 `internal/storage`,两种形状都认):`confirmation_required`(exit 10,绝不自动 `--yes`)、`keychain_unavailable`、`rate_limit`、`network` / `network_timeout`、`auth_config`、`permission_or_recipient`,以及找不到或启动不了 lark-cli 的 `launch_failed`,属于通道级故障;换令牌这一步的失败由 `NotifyClassifier.ClassifyTokenExchange` 归类,一律通道级、结果明确(消息没发出去):已知凭据错误码(10003、10012、10013、10014)→ `auth_config`,网络与 5xx → `network`,超时 → `network_timeout`,429 / 99991400 → `rate_limit`,其余(未识别的错误码、9499、跳转或拦截页、读应答时的意外异常)→ `token_unexpected`,副本解不开 → `credential_unreadable`;日志 `errType=tenant_token`、细类 `errSubtype`(如 `server_error:http_502@direct`)区分换令牌失败与发消息失败,并写进健康文件;注入了令牌 lark-cli 却报 `token_missing`(不再读这个变量)→ `cli_contract`;`invalid_message`(参数/策略类)是条目级永久失败;其余未知错误(`unknown`)与投递异常是条目级可重试失败。退出码 0 但 stdout 不是单个信封时按已送达处理(`sent_unverified`):lark-cli 用 0 表示发送成功,当失败重试会在幂等窗口之外真的重复送达。超时与传输中断结果不明,重试沿用同一个幂等键,首次不明 55 分钟后不再重发(`outcome_unknown` 进死信)。
 - **调度**:按事件 `atUtc` 从旧到新处理;7 天内已送达的直接删除;来源不在通知意图里的直接丢弃(`Suppressed`;意图三态:`notifyIntentRecorded=false` 的旧空配置不过滤,记录过的意图哪怕为空也只放行列表里的来源,`ai-resume` 总是放行);发生超过 24 小时仍未送出的不再补发、进死信(`stale`);同一 Claude Code 会话 2 分钟内更新的完成替代旧的(连续 Stop 只报最后一次),`backgroundBusy` 的完成被同会话任何更晚的完成作废(队列里的,或 `completion-notify-sessions.json` 记着已送出的);Claude 完成类事件有 20 秒稳定期,后台任务未完时最多暂缓 30 分钟;没设收件人时整轮记 `recipient_missing`、保留文件。两次发送之间留 300 毫秒间隔(飞书对同一用户 5 QPS)。会话没落盘的 Claude Code 事件(稳定期后转录文件仍不存在,如第三方工具以 `--no-session-persistence` 拉起的 claude)不发(`session_not_persisted`,判断不了照发);用量上限中断(`StopFailure` rate_limit 与 `quota_auto_resume_disabled`)按转录里服务端给的 `rateLimitType + resetsAt`(加配置根指纹)定限额周期(读不到按会话、5 小时),每个会话每个周期只提醒一次(`same_limit_cycle`),同一周期同时待发的会话合成一条;入队不满 20 秒先不判,事件晚于转录里的重置时间时那份证据作废;外部事实经 `INotifyFacts`(生产 `NotifyFacts`)只读获取,读不出一律按「不知道」。详见 [COMPLETION-NOTIFICATIONS.md](COMPLETION-NOTIFICATIONS.md) §5.3。
 - **退避与熔断**:条目级失败只推迟这一条,间隔 30 秒 × 2^(n-1)、上限 15 分钟、±20% 抖动;首次尝试超过 24 小时仍未送达的移入 `completion-events\dead\`。通道级故障熔断整个通道:`keychain_unavailable` 与 `credential_unreadable`(可能只是正被占用)60 秒起翻倍、上限 10 分钟,`rate_limit` 按 `retry_after`(缺省 2^n 秒、上限 60 秒),网络类(含 `token_unexpected`)30 秒起翻倍、上限 5 分钟,凭据/权限/确认/启动/契约类 30 分钟;机器人凭据文件的写入时间、收件人或 lark-cli 位置与写入时间一变(熔断指纹 `NotifyFingerprint` 变化,lark-cli 原地升级也算)立即解除;指纹在发送前记下,发送期间改了设置时,这次的熔断与成功都记在旧设置名下。条目级永久失败直接移入 `dead\`;30 分钟内另一条不同事件命中同类永久失败(跨轮记账,存在健康文件里),升级为通道级 `cli_contract`,防止 CLI 升级把全部通知送进死信。
-- **状态文件**:`completion-notify-seen.json`(7 天去重)、`completion-notify-state.json`(逐条退避,跨重启保留)、`completion-notify-sessions.json`(每个 Claude Code 会话最近一次已送达的完成时间,保留 2 天)、`completion-notify-limits.json`(已提醒过的限额周期)、`completion-notify-health.json`(`state`(healthy / blocked / unknown)、`reason`、`blockedSinceUtc` / `blockedUntilUtc`、`consecutiveChannelFailures`、`blockFingerprint`、`lastSuccessUtc`、`lastAttemptUtc`、`lastAttemptOk`(最近一次真实尝试成没成,条目级失败也置 false)、`successFingerprint`(最近一次成功时的设置指纹)、`permanentClass` / `permanentSinceUtc` / `permanentEventId`(跨轮永久失败记账)、`lastErrorClass` / `lastErrorType` / `lastErrorSubtype` / `lastErrorCode` / `lastLogId`、`backlog`、`dead`、`credentialSource`、`updatedAtUtc`)。熔断到期但这轮没有可尝试的条目时保持 blocked,直到下一次真实尝试给出结论。一轮开头就把事件读进内存,发送每一条之前再确认事件文件还在,并在发送期间以允许读、不允许删的方式占住它:撤回(测试通知)与发送由此互斥,文件已不在的记 `Suppressed`(`withdrawn`)不再发。送达一条就落盘一次已送达表,积压冲刷持续几分钟时 `notify test` / 「发送测试」也能及时看到这一条已送达。日志只记类别、错误码、log_id、退出码、耗时与凭据来源,不记正文、收件人或凭据。
-- **文案**(`CompletionNotifier.BuildText` / `BuildLimitText`):第一行说发生了什么,第二行「来源 · 模型短名 · 时间 · 「会话名」」(会话名只对 Claude Code 取、只进消息不进日志;Remote Control 已连接时加「· 远程已连接」;模型短名如 `claude-opus-5-5` → `Opus 5.5`),需要人动手时第三行写怎么做;桌面端临时工作区用会话名代替目录名。完成、等你、中断、续跑/登录提醒与测试通知各有固定的首行符号与说法:等你写明在等什么(`quota_auto_resume_stale` 为「额度已恢复,按回车即可继续」),认不出类型就说「等你决定」,绝不编造更具体的说法;中断按 `StopFailure` 的 `error` 区分登录失效(提示 `/login`)、账单、账号受限与服务端错误。用量上限中断四行:谁被打断、来源行、哪个额度用完与预计重置时间(读不到写未核实)、续跑句——只按投递那一刻的布防快照说(未布防 / 本轮布防已停止 / 要重新布防 / 读不到 Claude 登录 / 会续跑它 / 一次性布防这一轮已处理过 / 布防的是同项目另一个会话 / 不在布防范围 / 未核实),`quota_auto_resume_disabled` 补「Claude Code 也不会自己继续」;没有服务端额度窗口时只说「被限额打断」。
+- **状态文件**:`completion-notify-seen.json`(7 天去重)、`completion-notify-state.json`(逐条退避,跨重启保留)、`completion-notify-sessions.json`(每个 Claude Code 会话最近一次已送达的完成时间,保留 2 天)、`completion-notify-limits.json`(已提醒过的限额周期)、`completion-notify-health.json`(`state`(healthy / blocked / unknown)、`reason`、`blockedSinceUtc` / `blockedUntilUtc`、`consecutiveChannelFailures`、`blockFingerprint`、`lastSuccessUtc`、`lastAttemptUtc`、`lastAttemptOk`(最近一次真实尝试成没成,条目级失败也置 false)、`successFingerprint`(最近一次成功时的设置指纹)、`permanentClass` / `permanentSinceUtc` / `permanentEventId`(跨轮永久失败记账)、`lastErrorClass` / `lastErrorType` / `lastErrorSubtype` / `lastErrorCode` / `lastLogId`、`backlog`、`overdue`(其中事件发生 2 分钟以上还没送出、且不在稳定期/限额合并/后台任务未完的等待里的条数,界面「待发」只看它)、`dead`、`credentialSource`、`updatedAtUtc`)。熔断到期但这轮没有可尝试的条目时保持 blocked,直到下一次真实尝试给出结论。一轮开头就把事件读进内存,发送每一条之前再确认事件文件还在,并在发送期间以允许读、不允许删的方式占住它:撤回(测试通知)与发送由此互斥,文件已不在的记 `Suppressed`(`withdrawn`)不再发。送达一条就落盘一次已送达表,积压冲刷持续几分钟时 `notify test` / 「发送测试」也能及时看到这一条已送达。日志只记类别、错误码、log_id、退出码、耗时与凭据来源,不记正文、收件人或凭据。
+- **文案**(`CompletionNotifier.BuildText` / `BuildLimitText`):第一行说发生了什么,第二行「来源 · 模型短名 · 时间 · 「会话名」」(会话名只对 Claude Code 取、只进消息不进日志;Remote Control 已连接时加「· 远程已连接」;模型短名如 `claude-opus-5-5` → `Opus 5.5`),需要人动手时第三行写怎么做;桌面端临时工作区用会话名代替目录名。完成、等你、中断、续跑/登录提醒与测试通知各有固定的首行符号与说法:等你写明在等什么(`quota_auto_resume_stale` 为「额度已恢复,按回车即可继续」),认不出类型就说「等你决定」,绝不编造更具体的说法;中断按 `StopFailure` 的 `error` 区分登录失效(提示 `/login`)、账单、账号受限与服务端错误。用量上限中断四行:谁被打断、来源行、哪个额度用完与预计重置时间(读不到写未核实)、续跑句——只按投递那一刻的自动续跑快照说(未开启续跑 / 本轮开启续跑已停止 / 要重新开启续跑 / 读不到 Claude 登录 / 会续跑它 / 一次性模式下这一轮已处理过 / 续跑绑定的是同项目另一个会话 / 不在续跑范围 / 未核实),`quota_auto_resume_disabled` 补「Claude Code 也不会自己继续」;没有服务端额度窗口时只说「被限额打断」。
 
 收件人 `open_id` 只读明文 `ProductConfig.notifyRecipientOpenId`:它不是机密,而是 lark-cli 所登录应用下的用户标识(按应用隔离),由「飞书通知设置」识别或填写。v2.1 对旧配置回退解 DPAPI 授权名单的路径已删除;收件人也不再从 `allow_from` 同步(该名单已随 cc-connect 退役)。
 
@@ -654,7 +659,7 @@ dotnet test csharp\AiResume.sln
 csharp\src\AiResume.Worker\bin\Release\net10.0-windows\AiResume.Worker.exe install
 ```
 
-`install` 把 Gui / Worker / Hook / Launcher 的产物合并暂存到 `%LOCALAPPDATA%\AI Resume\` 旁边并校验,写入 payload 清单,备份将被替换或退役的文件,冻结逐文件 SHA-256,只复制这份快照并逐项复核安装后的字节,再删除上一份清单里已过时的文件,然后才重建快捷方式/自启入口并按通知意图对账完成通知钩子。同一规范化目标目录的安装事务由目标哈希命名的互斥体跨进程串行化。新 Worker 经分离的 shell 路径启动,不会继承安装器被重定向的 stdout/stderr 句柄;它必须存活,并以刚启动的精确 PID 应答当前 Named Pipe 协议。失败时恢复被替换与退役的文件,回滚不完整时保留恢复目录。对账按 `NotifyIntent.Targets`(意图 ∪ 现状 ∩ 本机已装)对每个目标源原位重新启用:旧的 Claude Code shell form 钩子在这里被认领并改写为 exec form,旧的 OpenCode 单文件插件在这里迁移为目录插件。这次探测失败(`Unverified`,开没开不知道)的源不在目标里、不改写它读不出的配置,意图原样保留,并按「未对齐」如实返回;`uninstall` 记录现状时同样保留这类源的原意图。激活成功后删除 v2.1 遗留的 Claude 长期令牌文件(见「持久化位置」)。**通知源或子代理预检登记未能对齐返回 2,Worker 未就绪返回 3,回滚不完整返回 4,均不得当成功处理。** 已打开的 GUI 不会热更新,部署后关掉重开。`--screenshot <png>` 一律使用进程内合成数据桥与带缓存参数的本地页面 URL(`--screenshot-unarmed` 截未布防态),所以公开截图不会暴露真实项目、凭据、用户名或本机路径;公开截图前另把 `AIRESUME_SHADOW_DIR` 指向临时目录。
+`install` 把 Gui / Worker / Hook / Launcher 的产物合并暂存到 `%LOCALAPPDATA%\AI Resume\` 旁边并校验,写入 payload 清单,备份将被替换或退役的文件,冻结逐文件 SHA-256,只复制这份快照并逐项复核安装后的字节,再删除上一份清单里已过时的文件,然后才重建快捷方式/自启入口并按通知意图对账完成通知钩子。同一规范化目标目录的安装事务由目标哈希命名的互斥体跨进程串行化。新 Worker 经分离的 shell 路径启动,不会继承安装器被重定向的 stdout/stderr 句柄;它必须存活,并以刚启动的精确 PID 应答当前 Named Pipe 协议。失败时恢复被替换与退役的文件,回滚不完整时保留恢复目录。对账按 `NotifyIntent.Targets`(意图 ∪ 现状 ∩ 本机已装)对每个目标源原位重新启用:旧的 Claude Code shell form 钩子在这里被认领并改写为 exec form,旧的 OpenCode 单文件插件在这里迁移为目录插件。这次探测失败(`Unverified`,开没开不知道)的源不在目标里、不改写它读不出的配置,意图原样保留,并按「未对齐」如实返回;`uninstall` 记录现状时同样保留这类源的原意图。激活成功后删除 v2.1 遗留的 Claude 长期令牌文件(见「持久化位置」)。**通知源或子代理预检登记未能对齐返回 2,Worker 未就绪返回 3,回滚不完整返回 4,均不得当成功处理。** 已打开的 GUI 不会热更新,部署后关掉重开。`--screenshot <png>` 一律使用进程内合成数据桥与带缓存参数的本地页面 URL(`--screenshot-unarmed` 截未开启续跑态),所以公开截图不会暴露真实项目、凭据、用户名或本机路径;公开截图前另把 `AIRESUME_SHADOW_DIR` 指向临时目录。
 
 <a id="logon-autostart"></a>
 
@@ -672,7 +677,9 @@ S4U 有两个承重的后果。第一,任务里的 Worker 跑在会话 0,而 `in
 
 S4U 下的 DPAPI 是一部演变史。2026-08-14 实测会话 0 的 Worker 解开 CurrentUser 范围的飞书凭据并送达(`outcome=Sent`),但这个单一样本没有站住:2026-10 同一路径在会话 0 间歇失败数小时(`CryptUnprotectData`)。v2.1 因此把收件人改为明文、让 Worker 不再解 AI Resume 自己的 CurrentUser 密文。2026-10-30 的体检又发现,故障点只是移到了 lark-cli:它每次 `--as bot` 都在会话 0 解自己钥匙串里的 CurrentUser 密文,占投递失败的 96%。v2.2 由此改为 GUI 保存机器范围副本 `feishu-bot.bin`;起初 Worker 把 App ID + App Secret 经环境变量交给 lark-cli,可 lark-cli 的 env 来源只收现成令牌、从不拿 App Secret 去换,于是现在由 Worker 用副本换 tenant_access_token,只把 App ID + 令牌交给 lark-cli(ADR-0007,见「完成通知」)。2026-11-02 由 S4U 计划任务拉起的会话 0 Worker 经该副本真实送达(`outcome=Sent`、`credentialSource=env`),当天 DPAPI 运行日志没有新的 8198。
 
-同一次验证发现:Worker 建命名管道时没有指定安全描述符,跑在会话 0 时交互会话以读写方式连它被拒(Access denied),GUI 的常驻 Worker 判定因此只能是「后台服务未核实」,机器人行随之显示「未核实」。投递与续跑不受影响,修复另行处理。
+同一次验证发现:Worker 建命名管道时没有指定安全描述符,跑在会话 0 时交互会话以读写方式连它被拒(Access denied),GUI 的常驻 Worker 判定只能是「后台服务未核实」。2026-11-03 修复:管道按用户 SID 授权(跨登录会话可连,默认给 Everyone 的只读也去掉);互斥体打开被拒时先确认它是否已存在,已存在就当成已有实例,绝不退回 `Local\` 多跑一个 Worker;续跑进行中控制面读不到会话 0 子进程的启动时间,活动判定退回「PID 在、程序名对得上」,只用于界面显示,终止决定仍走 `ProcessVerifier` 的严格核验。
+
+`install` 启动 Worker 的三级路径(2026-11-03)。从 Claude 桌面会话里 install 时,直接启动的 Worker 带着会话变量(`CLAUDE_CODE_HOST_SESSION_ID`、指向桌面端本地代理的 `ANTHROPIC_BASE_URL`、消息令牌等共 36 个),续跑执行器看到 `CLAUDE_CODE_HOST_*` 就拒绝启动;它还与桌面端同在一个作业里,桌面端自更新一重启就被带走(当天 11:40 实证,之后没人再拉它)。所以依次试:① 计划任务管着这份 Worker 时 `schtasks /Run`,与开机同一条路径,失败自动重启;但 `/End` 杀掉真在跑的实例之后,任务约 6-7 分钟内静默丢弃按需启动(`/Run` 照样返回成功,`IRegisteredTask.Run` 返回 null),等约 9 秒没应答就放弃;② WMI `Win32_Process.Create`(Windows PowerShell 的 CIM 命令,不多带依赖):进程不在调用者作业里,环境是用户登录时的那一份,实测父进程 WmiPrvSE、`IsProcessInJob=false`,下次登录仍由计划任务接管;③ 最后才直接启动。Worker 与 GUI 启动时还经 `SessionEnvironment` 把 CLAUDE* / ANTHROPIC_* / MCP_* 等变量对齐到注册表配置,作为直接启动与手动启动时的兜底。
 
 C# 测试套件当前共 1329 项 xUnit 用例(2026-11-02,以当次 `dotnet test` 输出为准)。它们使用隔离的临时状态(只经 `TestTemp` 申请)、合成会话与注入的进程/API 运行器;不会对真实项目启动 AI 修改运行,不发付费 API 请求,不碰 `~/.claude`、`~/.codex`、`~/.qoder`、`~/.config/opencode` 与真实状态目录;mock 照抄录制下来的真实返回结构。`GuiPageContractTests` 与 `OpenCodeNotificationAdapterTests` 会启动 PATH 上的 `node` 驱动页面视图模型与插件脚本,运行环境需要装有 Node.js。
 
@@ -685,9 +692,9 @@ C# 测试套件当前共 1329 项 xUnit 用例(2026-11-02,以当次 `dotnet test
 - `ResumeEngineTests`、`CheckerCycleTests`、`ClaudeResumeRunnerTests`、`ProviderBoundResumeTests`、`ProviderExecutionTests`:状态机、门禁与执行计划;
 - `PowerLossRecoveryTests`、`ProcessVerifierTests`、`ReconcilerTests`:失败关闭的进程恢复;
 - `CodexAuthProbeTests`、`CodexOfficialProviderTests`、`CodexBalanceProbeTests`、`DeepSeekProbeTests`、`OpenCodeCredentialsTests`、`ControlPlaneBridgeProviderTests`:官方/第三方 Codex 路由、录制的 ChatGPT usage 解析与准入、第三方余额解析、DeepSeek 只读 OpenCode 密钥、GUI 证据分离;
-- `NotificationDeliveryTests`、`CompletionNotifierTests`、`NotificationWorkerTests`、`LarkCliInvokerTests`、`NotifyControlPlaneTests`、`NotifyRecipientTests`:错误分类、通道熔断、单条退避与死信、稳定期与同会话合并、机器范围凭据、lark-cli doctor 与收件人识别的录制形状;`LimitNotificationTests` / `NotifyFactsTests`:没落盘的会话不发、限额周期合并与记账、续跑句按布防快照的各分支、会话名与临时工作区、`NotifyFacts` 按 2.1.309 录制形状读转录与进程登记;
+- `NotificationDeliveryTests`、`CompletionNotifierTests`、`NotificationWorkerTests`、`LarkCliInvokerTests`、`NotifyControlPlaneTests`、`NotifyRecipientTests`:错误分类、通道熔断、单条退避与死信、稳定期与同会话合并、机器范围凭据、lark-cli doctor 与收件人识别的录制形状;`LimitNotificationTests` / `NotifyFactsTests`:没落盘的会话不发、限额周期合并与记账、续跑句按自动续跑快照的各分支、会话名与临时工作区、`NotifyFacts` 按 2.1.309 录制形状读转录与进程登记;
 - `ClaudeCodeNotificationAdapterTests`、`OpenCodeNotificationAdapterTests`、`CodexHooksNotificationAdapterTests`、`HookHandlerTests`、`NotificationHookProcessTests`、`HookHealthTests`、`NotifyIntentTests`:钩子合并、所有权与迁移、事件准入、断链报告;
-- `GuiPageContractTests`、`ControlPlaneBridgeArmTests`、`ControlPlaneBridgeDemoTests`:页面静态纪律、视图模型语义与布防/演示应答;
+- `GuiPageContractTests`、`ControlPlaneBridgeArmTests`、`ControlPlaneBridgeDemoTests`:页面静态纪律、视图模型语义与开启续跑/演示应答;
 - `InstallUninstallTests`、`InstallTargetSafetyTests`、`InstallWorkerLauncherTests`、`WorkerAutostartTests`、`WorkerStartupContractTests`:安装事务、目标安全、自启与宿主启动契约。
 
 历史:`CcConnect*`、`Cutover*`、`FeishuCredentialVerifierTests`、`SingleConsumerGuardTests`、`CimRunningProcessListerTests`、`ClaudeUsageBlocksTests` 与旧的四份 `Gui*ContractTests` 已于 2026-10-30 随对应代码删除。

@@ -11,7 +11,7 @@
 1. 服务端当前报告了哪些额度窗口、已用百分比和重置时间?
 2. 某个模型此刻是否因 5 小时/7 天总额度、或该模型族的按模型周额度而不能继续运行?
 3. 服务端本次响应稀疏、网络失败或多个 AI Resume 进程并发刷新时,上一次仍有效的服务端证据应如何连续展示?
-4. 自动续跑将要为某个项目创建进程时,是否有与该项目模型相关的全部额度窗口一致的实时可运行证据,且账号仍是布防时那一个?
+4. 自动续跑将要为某个项目创建进程时,是否有与该项目模型相关的全部额度窗口一致的实时可运行证据,且账号仍是开启续跑时那一个?
 5. Claude Code 的登录此刻能不能用来读额度,什么时候需要用户重新 `/login`?
 
 由此得到不可破坏的约束:
@@ -140,9 +140,9 @@ fingerprint = HEX(SHA-256(UTF-8(material)))        // 64 位十六进制
 - 全局配置定位与 Claude Code 一致(`ClaudeCredentialSource.GlobalConfigPathFor`):`<配置根>\.config.json` 是非空文件就用它,否则用 `%CLAUDE_CONFIG_DIR%`(未设置时 `%USERPROFILE%`)下的 `.claude.json`。`GlobalConfigPathsFor` 再加上 `<配置根>\.claude.json`——以 `CLAUDE_CONFIG_DIR=%USERPROFILE%\.claude` 运行的 Claude Code(如桌面端内嵌版本)写这一份,两份共用同一个登录文件;两份都给出账号而组织/账号不一致时判为未核实。
 - 读法:`JsonDocument` 只按精确大小写取顶层 `oauthAccount`(该文件 `projects` 映射里有仅大小写不同的重复键,PowerShell `ConvertFrom-Json` 会因此失败);共享读写/删除;按(长度, 写入时间)缓存解析结果;文件正被改写而读不出时,沿用同一个 `ClaudeCredentialSource` 实例上一次成功的值。
 - 数据库和返回值只保存指纹,不保存 identity material。账号指纹不同,历史窗口绝不互相承接。
-- **核实不了账号就如实为空,绝不退回令牌指纹。** 指纹为空时:`QuotaService` 本次读数只作显示,不写入 `quota_snapshots`、不承接任何历史(§8);`ProviderRegistry` 的 Claude 订阅行 `Identity` 为空、`CredentialFailure=account_unverified`,布防被拒(「账号身份未核实」);已布防周期的取证返回 `identity-unverified`,只等待、不要求重新布防(§8.4);右栏「Claude 登录」显示「有效 · 账号未核实」。打开一次 Claude Code 通常即可让它写入账号信息。
-- 交叉核对的范围:`QuotaService` 默认 OAuth 探针、`ClaudeLoginReminder` 与 `ProviderRegistry`(供应商身份、`claude.login.status`、续跑执行计划;构造时传入 `GlobalConfigPathsFor`)都读取并核对两份。两份配置分叉(都给出账号而组织/账号不一致)时供应商身份与额度快照指纹都为空:布防被拒(「账号身份未核实」),已布防周期按 `identity-unverified` 等待(§8.4)。
-- 历史与升级影响:v2.1 及之前读登录文件顶层的 `organizationUuid`——该字段实际不存在(当时的测试夹具虚构了它)——于是一律回退 `SHA-256("token:" + accessToken)`,访问令牌每 8 小时轮换一次指纹就变一次:生产库同一账号积累了 28 个指纹,已布防周期永久停在「供应商或账号已改变」(ADR-0006 §1 根因 1a)。升级到 v2.2 后,旧布防里由旧指纹派生的 `ResumeTarget.ProviderIdentity` 必然对不上,队列显示「账号已变化 · 重新布防」,解除后重新布防一次即可;`quota_snapshots` 里旧指纹的行不迁移、不清理,也不再被读取。
+- **核实不了账号就如实为空,绝不退回令牌指纹。** 指纹为空时:`QuotaService` 本次读数只作显示,不写入 `quota_snapshots`、不承接任何历史(§8);`ProviderRegistry` 的 Claude 订阅行 `Identity` 为空、`CredentialFailure=account_unverified`,开启续跑被拒(「账号身份未核实」);已开启续跑周期的取证返回 `identity-unverified`,只等待、不要求重新开启续跑(§8.4);右栏「Claude 登录」显示「有效 · 账号未核实」。打开一次 Claude Code 通常即可让它写入账号信息。
+- 交叉核对的范围:`QuotaService` 默认 OAuth 探针、`ClaudeLoginReminder` 与 `ProviderRegistry`(供应商身份、`claude.login.status`、续跑执行计划;构造时传入 `GlobalConfigPathsFor`)都读取并核对两份。两份配置分叉(都给出账号而组织/账号不一致)时供应商身份与额度快照指纹都为空:开启续跑被拒(「账号身份未核实」),已开启续跑周期按 `identity-unverified` 等待(§8.4)。
+- 历史与升级影响:v2.1 及之前读登录文件顶层的 `organizationUuid`——该字段实际不存在(当时的测试夹具虚构了它)——于是一律回退 `SHA-256("token:" + accessToken)`,访问令牌每 8 小时轮换一次指纹就变一次:生产库同一账号积累了 28 个指纹,已开启续跑周期永久停在「供应商或账号已改变」(ADR-0006 §1 根因 1a)。升级到 v2.2 后,旧周期里由旧指纹派生的 `ResumeTarget.ProviderIdentity` 必然对不上,队列显示「账号已变化 · 重新开启」,停止后重新开启续跑一次即可;`quota_snapshots` 里旧指纹的行不迁移、不清理,也不再被读取。
 
 ### 4.4 登录判定与到期提醒
 
@@ -330,7 +330,7 @@ SQLite 在后台额度请求时才迁移/打开,不阻塞 WPF 首帧。存储失
 
 - 有窗口的成功快照缓存 5 分钟。
 - 无窗口、失败或只有部分失败证据的快照只缓存 30 秒;只有成功且无 `UnavailableReason` 的有数据快照缓存 5 分钟。
-- 手动或定时刷新传 `force=true`,绕过额度缓存;续跑取证与布防总是强刷。控制面的 `providers.catalog` 在 `quota.get` 返回之后才读,其 Claude 订阅行用 `GetRecentAsync(1 分钟)`:先等在途的那次刷新完成,再复用 1 分钟内的读数(成功或失败都算),过期才强刷——一轮界面刷新只请求一次 usage 端点,不额外吃 429。
+- 手动或定时刷新传 `force=true`,绕过额度缓存;续跑取证与开启续跑总是强刷。控制面的 `providers.catalog` 在 `quota.get` 返回之后才读,其 Claude 订阅行用 `GetRecentAsync(1 分钟)`:先等在途的那次刷新完成,再复用 1 分钟内的读数(成功或失败都算),过期才强刷——一轮界面刷新只请求一次 usage 端点,不额外吃 429。
 - 同进程请求经同一把锁串行(single-flight):非强制请求等锁后直接复用刚写入的快照,强制请求各自重新探测。
 - 降级前重新读取 SQLite,让另一个 GUI/Worker 进程刚提交的快照立即可见。
 
@@ -344,9 +344,9 @@ SQLite 在后台额度请求时才迁移/打开,不阻塞 WPF 首帧。存储失
 
 | 情形 | 结论 | 后果 |
 | --- | --- | --- |
-| 目标无效、供应商行不存在或 agent 不同 | `provider-changed` | 需重新布防 |
+| 目标无效、供应商行不存在或 agent 不同 | `provider-changed` | 需重新开启续跑 |
 | Claude 订阅行身份为空(全局配置里没有一致的 `oauthAccount`:账号未核实;与访问令牌在不在无关) | `identity-unverified`,`Detail` 为凭据原因码(多为 `account_unverified`) | 只等待 |
-| 身份与布防时的 `ProviderIdentity` 不同 | `provider-changed` | 需重新布防,不会用新账号自动续跑 |
+| 身份与开启续跑时的 `ProviderIdentity` 不同 | `provider-changed` | 需重新开启续跑,不会用新账号自动续跑 |
 | 身份一致但凭据暂不可用:没有访问令牌(`no_credentials`、`login_expired`(含被清空的登录)、`credential_store_moved`),或 `token_expired`、登录到期、缺到期时间、登录文件这次读不出(`unreadable`) | `credentials-unavailable`,`Detail` 为原因码 | 只等待 |
 
 随后做一次 `ObserveAsync`:Models API 目录 + `QuotaService.GetAsync(forceRefresh:true)`。额度快照必须是 OAuth 证据,且 `SHA-256("claude-subscription:" + 快照账号指纹)` 等于连接身份,否则视为「Claude 订阅额度未核实」(结论 `unknown`)。逐个模型:不在已核实目录里 → `model-unverified`;否则交给 `QuotaResumeProbe.Evaluate(snapshot, model, StorageWarning)`。
@@ -389,14 +389,14 @@ Ready   = NOT Limited,且以下各项依次成立(第一项不成立即为 Detai
 
 **提醒。** `ResumeEngine` 对待续跑项目:额度为 `credentials-unavailable` 或 `identity-unverified` 时写一条 `credentials-unavailable` 续跑提醒(原因码在事件 `detail` 里,去重键含原因:同一周期同一原因每 4 小时最多一条,原因变了重新提醒;文案按原因给处理办法——`token_expired` 打开一次 Claude Code 或保持手机远程连接即可续期,`login_expired` / `no_credentials` 在终端 `/login`,`credential_store_moved` 说明 AI Resume 读不到 Windows 凭据管理器,`account_unverified` 打开一次 Claude Code 写入账号信息,其余引导到控制面「Claude 登录」);`provider-changed` 每周期提醒一次。提醒与登录到期提醒走同一完成通知队列。
 
-**布防与执行身份。** 布防时 `ResumeBindingService` 从供应商实时目录逐项目选模型(手选 > 会话最近实际用的模型 > 目标默认),写入 `ProjectRef.ModelId` / `ModelName` / `ModelSource` 与项目原生会话 UUID;账号未核实时不能布防,目录更新不改变当前周期,旧配置没有项目模型时沿用 `ResumeTarget.ModelId`。`ResumeTarget.Identity` 把供应商/账号/默认模型与每个项目的(路径, 会话 UUID, 有效模型)一起带到每个异步与 spawn 门禁,任一项变化都丢弃在途证据并重新取证。实际执行用精确 `--resume <UUID> --model <项目有效模型>`,凭据只走子进程环境(§8.5),不通过命令行或持久配置。运行中已出现副作用的失败周期继续锁住,额度恢复不解除重放阻断。
+**开启续跑与执行身份。** 开启续跑时 `ResumeBindingService` 从供应商实时目录逐项目选模型(手选 > 会话最近实际用的模型 > 目标默认),写入 `ProjectRef.ModelId` / `ModelName` / `ModelSource` 与项目原生会话 UUID;账号未核实时不能开启续跑,目录更新不改变当前周期,旧配置没有项目模型时沿用 `ResumeTarget.ModelId`。`ResumeTarget.Identity` 把供应商/账号/默认模型与每个项目的(路径, 会话 UUID, 有效模型)一起带到每个异步与 spawn 门禁,任一项变化都丢弃在途证据并重新取证。实际执行用精确 `--resume <UUID> --model <项目有效模型>`,凭据只走子进程环境(§8.5),不通过命令行或持久配置。运行中已出现副作用的失败周期继续锁住,额度恢复不解除重放阻断。
 
 runner 在最终门禁后先把精确 `RunId`(连同本次中断 uuid)预登记到 `product_state`,再交给 `IProcessSupervisor`。只有 supervisor 以取消异常明确保证尚未登记、尚未 spawn 时,引擎才按同一 cycle、项目、`running` 状态与精确 `RunId` 撤销这条预登记并回到 waiting(本次中断 uuid 同时恢复为未消费);任一字段不匹配、普通启动失败或启动结果不确定都继续 fail-closed。
 
 ### 8.5 续跑子进程的令牌门槛
 
 - 续跑子进程(经受监督的 `internal-agent-run`)以环境变量 `CLAUDE_CODE_OAUTH_TOKEN` 拿到启动那一刻 Claude Code 的访问令牌,同时 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` 置空、`ANTHROPIC_BASE_URL=https://api.anthropic.com`。环境里没有 refresh token,子进程无法自行续期;令牌只走子进程环境,不进命令行、日志或持久配置。
-- 因此 `ProviderExecutionPlan.Create`(启动用途)要求访问令牌剩余寿命不少于 `ProviderExecutionPlan.MinimumTokenLifetime`(45 分钟);取不到到期时间或不足时抛 `ResumeDeferredException("token-expiring")`:本次不启动、不产生 RunId、不锁周期,项目记 `not-started:token-expiring`(队列「等登录令牌续期」),下一轮重新评估。布防(`ExecutionPurpose.Arm`)不检查这道门槛。
+- 因此 `ProviderExecutionPlan.Create`(启动用途)要求访问令牌剩余寿命不少于 `ProviderExecutionPlan.MinimumTokenLifetime`(45 分钟);取不到到期时间或不足时抛 `ResumeDeferredException("token-expiring")`:本次不启动、不产生 RunId、不锁周期,项目记 `not-started:token-expiring`(队列「等登录令牌续期」),下一轮重新评估。开启续跑(`ExecutionPurpose.Arm`)不检查这道门槛。
 - 已知缺口:45 分钟只保证启动时充足,运行时间超过令牌剩余寿命的续跑可能中途 401(ADR-0006 §5)。夜间无人值守时,保持一个 Claude Code 会话或 Remote Control 在线,访问令牌才会被及时续期。
 
 ## 9. GUI 呈现契约
@@ -408,7 +408,7 @@ v2.2 起额度相关界面由四个只读 RPC 驱动,视图模型是 `index.html
 | 顶部 CRT 额度磁贴 | `quota.get`(`QuotaService` 快照)、`providers.catalog`(DeepSeek / Codex)、`arm.get`(角标) | 含义固定:Claude · 5 小时 / Claude · 7 天 / Claude · 按模型 / DeepSeek · 余额;「视图 › 显示 Codex」打开时加第五块 |
 | 队列行「续跑模型 / 状态」 | `arm.get.projects[]` | 逐项目等待原因,见下 |
 | 右栏「Claude 登录」 | `claude.login.status` | 判定与配色见 §4.4 |
-| 铭牌状态灯 | `arm.get` + `claude.login.status` | 已布防时登录为已过期/未登录/凭据位置变化即标红「额度无法核实」;登录即将到期且没有别的等待时琥珀「监视中 · 登录即将到期」;引擎与进程门禁的状态优先 |
+| 铭牌状态灯 | `arm.get` + `claude.login.status` | 已开启续跑时登录为已过期/未登录/凭据位置变化即标红「额度无法核实」;登录即将到期且没有别的等待时琥珀「监视中 · 登录即将到期」;引擎与进程门禁的状态优先 |
 | 「视图 › 供应商与额度详情…」 | `providers.catalog` | 各供应商行与服务端返回的窗口 |
 
 历史(v2.1 及之前):左侧 5 小时屏先用本地 `~/.claude/projects/**/*.jsonl` 计算当前会话块(`ClaudeUsageBlocks` / `quota.local` RPC),服务端返回 `five_hour` 后再覆盖;顶部卡片含义随供应商下拉改变;侧栏有「Claude · 凭据」两行。本地会话块因无调用方已于 2026-10-30 删除(ADR-0006 §2.H),其余随 v2.2 重排一并取消。
@@ -428,7 +428,7 @@ v2.2 起额度相关界面由四个只读 RPC 驱动,视图模型是 `index.html
 | 请求失败,或 `hasData=false` 且没有任何窗口 | 三块 Claude 磁贴暗「未核实」 | 光柱为空 | 失败原因(`unavailableReason`) |
 | 按模型:没有任何 `weekly_scoped` | 暗「—」 | 光柱为空 | 「服务端未返回按模型额度」 |
 
-- 按模型磁贴取已满优先、其次已用最高的一条 scoped,标题为「Claude · <模型名>」(首字母大写);其余 scoped 的读数放进悬停说明。已布防且有项目因这个窗口在等(`reason=quota:limited` 且 `detail` 含该窗口)时,角标为「N 项在等」,把磁贴和队列行连起来。
+- 按模型磁贴取已满优先、其次已用最高的一条 scoped,标题为「Claude · <模型名>」(首字母大写);其余 scoped 的读数放进悬停说明。已开启续跑且有项目因这个窗口在等(`reason=quota:limited` 且 `detail` 含该窗口)时,角标为「N 项在等」,把磁贴和队列行连起来。
 - 每块磁贴只按自己窗口的 status/百分比上色:按模型满额不得染红 5 小时/7 天磁贴;只有 bucket 级(未归因)限流时也不得给 5H/7D 磁贴贴「已用尽」。
 - 已知百分比的光柱使用具名 `role="meter"`(带 `aria-valuenow`);未知读数使用 `role="status"`,不冒充进度条、不设 `aria-valuenow`,也不对应 0% 或 100%。
 - 四(五)块 CRT 等高,固定四行网格;窗口高度不超过 640px 时只保留标题与大读数。光柱表示额度已用百分比,不表示时间流逝;v2.2 不再画时间刻度。
@@ -436,7 +436,7 @@ v2.2 起额度相关界面由四个只读 RPC 驱动,视图模型是 `index.html
 
 **供应商与额度详情。** Claude 订阅行:`limited`(任一非承接窗口满额或 blocked,含 scoped;或有未归因限流)→「已限额」;`quotaKnown`(全部窗口都是本次实时读数且有百分比)且没有 `problem` →「已核实」;其余「未核实」。`problem` 取 `QuotaService.StorageWarning`,其次 `UnavailableReason`;凭据或账号未核实时这一行直接显示凭据问题,不发额度请求。窗口逐条列出,承接值标「(最近读数)」;悬停给出凭据来源标签(`claude-oauth:claude-cli`)。这一行是供应商级聚合,scoped 满额会让它显示「已限额」,与磁贴的分层不矛盾。「已核实」只来自本次真实请求的证据,模型可列不等于额度可用。
 
-**队列行的额度原因。** `quota:limited` →「等额度」,悬停「<窗口>已用尽」(`five_hour` → 5 小时额度、`seven_day` → 7 天额度、`weekly_scoped:X` → X 周额度);`resetAtUnix`(取 `BlockingResetUtc`,缺时取会话中断记录里的 reset)仍在未来时,短句后补「 · <时间>」,悬停补「预计 <时间> 起续跑」。`quota:credentials-unavailable` / `quota:identity-unverified` 按 `detail` 原因码区分:`token_expired` →「等登录令牌续期」,`login_expired` / `no_credentials` →「Claude 登录失效 · 需 /login」,`credential_store_moved` →「凭据位置变化」,`unreadable` →「登录状态未核实」,其余(含 `account_unverified`)→「账号身份未核实」;Codex 周期统一为「Codex 登录未核实」(提示 `codex login` 或检查 `~/.codex/auth.json`);`quota:unknown` 且 `detail=model-invalid` →「模型额度无法核实 · 重新布防」(红);`quota:provider-changed` →「账号已变化 · 重新布防」(红);`quota:model-unverified` →「模型不在当前目录」;`not-started:token-expiring` →「等登录令牌续期」(悬停「访问令牌剩余不足 45 分钟…」);其它 `quota:*` →「额度未核实」。
+**队列行的额度原因。** `quota:limited` →「等额度」,悬停「<窗口>已用尽」(`five_hour` → 5 小时额度、`seven_day` → 7 天额度、`weekly_scoped:X` → X 周额度);`resetAtUnix`(取 `BlockingResetUtc`,缺时取会话中断记录里的 reset)仍在未来时,短句后补「 · <时间>」,悬停补「预计 <时间> 起续跑」。`quota:credentials-unavailable` / `quota:identity-unverified` 按 `detail` 原因码区分:`token_expired` →「等登录令牌续期」,`login_expired` / `no_credentials` →「Claude 登录失效 · 需 /login」,`credential_store_moved` →「凭据位置变化」,`unreadable` →「登录状态未核实」,其余(含 `account_unverified`)→「账号身份未核实」;Codex 周期统一为「Codex 登录未核实」(提示 `codex login` 或检查 `~/.codex/auth.json`);`quota:unknown` 且 `detail=model-invalid` →「模型额度无法核实 · 重新开启」(红);`quota:provider-changed` →「账号已变化 · 重新开启」(红);`quota:model-unverified` →「模型不在当前目录」;`not-started:token-expiring` →「等登录令牌续期」(悬停「访问令牌剩余不足 45 分钟…」);其它 `quota:*` →「额度未核实」。
 
 **刷新节奏。** 打开窗口时 `quota.get` 不强刷(可能命中 5 分钟成功缓存);F5 与「工具 › 刷新额度与状态」强刷;之后按 `QuotaRefreshMinutes`(默认 15 分钟)定时强刷。`providers.catalog` 在 `quota.get` 返回之后才读,Claude 订阅行复用这一轮 1 分钟内的读数,不再额外强刷;磁贴在 `quota.get` 返回时就绘制,不等供应商目录;`claude.login.status` 在额度请求结束后再读一次,`serverRejected` 反映这一轮的结果。v2.2 页面不再在 reset 到点时额外强刷。已打开的窗口不会热更新,部署后要关掉旧窗口再打开。
 
@@ -501,13 +501,13 @@ Remove-Item Env:\AIRESUME_SHADOW_DIR
 $shot
 ```
 
-看未布防形态时追加 `--screenshot-unarmed`。人工核对:
+看未开启续跑形态时追加 `--screenshot-unarmed`。人工核对:
 
 1. 四块 CRT 等高、含义固定(Claude · 5 小时 / Claude · 7 天 / Claude · 按模型 / DeepSeek · 余额)。
 2. 有百分比时光柱存在,宽度与数字一致。
-3. 合成数据里 Fable 为 100%:按模型磁贴标题为「Claude · Fable」、红色「已用尽」,5 小时/7 天磁贴不变红;布防形态下角标为「1 项在等」。
+3. 合成数据里 Fable 为 100%:按模型磁贴标题为「Claude · Fable」、红色「已用尽」,5 小时/7 天磁贴不变红;开启续跑形态下角标为「1 项在等」。
 4. 右栏「Claude 登录」显示「即将到期」(合成数据的判定为 `LoginExpiring`)。
-5. 队列行逐项目显示模型与等待原因(如「等额度」「会话开着 · 关闭后续跑」「监视中 · 未被打断」)。
+5. 队列行逐项目显示模型与等待原因(如「等额度」「会话开着 · 关掉才续跑」「监视中 · 未被打断」)。
 6. 承接琥珀、未报告扫描、失败「未核实」等状态不在合成截图里,由 `GuiPageContractTests` 覆盖;真机窗口出现时按 §9 核对,绝不能是绿色。
 
 ### 11.3 脱敏存储核对
@@ -535,8 +535,8 @@ Get-FileHash "$env:LOCALAPPDATA\AI Resume\AiResume.Gui.dll"
 ### 11.5 v2.2 凭据与续跑门禁(待真机验证)
 
 1. 登录状态:右栏「Claude 登录」应为「有效」并显示登录到期时间;若为「有效 · 账号未核实」,打开一次 Claude Code 后按 F5 刷新。
-2. 令牌轮换不换账号:跨过一次访问令牌自然刷新(约 8 小时)后,§11.3 不应新增行,已布防周期不应出现「账号已变化 · 重新布防」。
-3. 升级前已布防:升级后队列会显示「账号已变化 · 重新布防」,解除后重新布防一次即可。
+2. 令牌轮换不换账号:跨过一次访问令牌自然刷新(约 8 小时)后,§11.3 不应新增行,已开启续跑周期不应出现「账号已变化 · 重新开启」。
+3. 升级前已开启续跑:升级后队列会显示「账号已变化 · 重新开启」,停止后重新开启续跑一次即可。
 4. 登录到期提醒:本机登录 2026-11-11 05:55 UTC 到期。已设置通知收件人、飞书通知通道可送达(见 [`COMPLETION-NOTIFICATIONS.md`](COMPLETION-NOTIFICATIONS.md))且后台 Worker 持续运行时,到期前 3 天、2 天、1 天、12 小时内应各收到一条飞书提醒,到期后收到「已过期」;执行 `/login` 后右栏恢复「有效」。
 5. 一次真实的用量上限中断后逐项目续跑:Fable 周额度满时只有 Fable 项目「等额度」并显示预计时间,Opus 项目照常续跑;Fable 恢复后按队列顺序续,每个项目启动前重新取证。
 6. 令牌门槛:访问令牌剩余不足 45 分钟时,待续跑项目显示「等登录令牌续期」,下一轮自动重试,周期不被锁住。
@@ -644,7 +644,7 @@ Get-FileHash "$env:LOCALAPPDATA\AI Resume\AiResume.Gui.dll"
 
 故障证据(只读检查,未打印凭据,详见 ADR-0006 §1):
 
-- 账号指纹漂移:登录文件顶层没有 `organizationUuid`,指纹一直退回令牌派生,访问令牌约 8 小时轮换一次指纹就变一次;生产 `quota_snapshots` 同一账号已有 28 个指纹,布防周期自 2026-10-20 起一直停在 `provider-changed`。
+- 账号指纹漂移:登录文件顶层没有 `organizationUuid`,指纹一直退回令牌派生,访问令牌约 8 小时轮换一次指纹就变一次;生产 `quota_snapshots` 同一账号已有 28 个指纹,续跑周期自 2026-10-20 起一直停在 `provider-changed`。
 - scoped 门禁要求目标模型有专属窗口的正证据并整桶聚合:账号只有 5H、7D、Fable 三个窗口,Opus 项目永远 Unknown,Fable 一满又连带挡住 Opus。
 - setup-token 路线:usage 端点以 403 拒绝,残留的机器范围密文与 rejected 标记仍在磁盘;v2.1 也没有任何登录到期提醒。
 

@@ -4,7 +4,7 @@
 >
 > 2026-10-30 修订(v2.2,ADR-0006):cc-connect 已整体退役,AI Resume 不再承担任何飞书聊天、卡片或入站,飞书只剩 Worker 发出的完成通知。本契约只约束 AI Resume 自己启动的进程,现役落点如下:
 >
-> - **生产续跑**:`ResumeEngine` → `ClaudeResumeRunner` → `IProcessSupervisor`(`ProcessSupervisor`),子进程是 `AiResume.Worker.exe internal-agent-run` helper,不设客户端总时限。spawn 前先在 `product_state` 持久化本次 `ActiveRunId`(`CheckerCycle.PrepareActiveRun`),再由 supervisor 先写 `process_registry`、后 spawn 并加入 Job Object;全局同一时刻最多一个续跑进程。解除布防或移出队列时按精确 RunId 请求终止,未确认前以 `PendingCancellationRunId` 保留门禁并每拍重试;启动后的失败置周期级 `ReplayBlocked`,不自动重放。续跑运行不写 `runs` / `run_events`。真实用量上限中断后的逐项目续跑端到端仍待真机验证。
+> - **生产续跑**:`ResumeEngine` → `ClaudeResumeRunner` → `IProcessSupervisor`(`ProcessSupervisor`),子进程是 `AiResume.Worker.exe internal-agent-run` helper,不设客户端总时限。spawn 前先在 `product_state` 持久化本次 `ActiveRunId`(`CheckerCycle.PrepareActiveRun`),再由 supervisor 先写 `process_registry`、后 spawn 并加入 Job Object;全局同一时刻最多一个续跑进程。停止续跑或移出队列时按精确 RunId 请求终止,未确认前以 `PendingCancellationRunId` 保留门禁并每拍重试;启动后的失败置周期级 `ReplayBlocked`,不自动重放。续跑运行不写 `runs` / `run_events`。真实用量上限中断后的逐项目续跑端到端仍待真机验证。
 > - **`TaskOrchestrator` + `RunStore`**:实现本文的 Start/Status/Cancel 接口与 `runs` 表。Worker 照常装配,`ObservationWorker` 按观察周期(默认 20 秒)调用其 `ObserveAsync`;但为它注册的 provider 适配器与健康探测是 `FakeProviderAdapter` / `FakeHealthProbe`,没有生产调用方,只在契约回归与断电恢复测试(`AIRESUME_TEST_AUTO_PROBE=1`)里产生运行。
 > - **没有生产 probe 运行**:GUI 供应商刷新使用零 token 的 `providers.catalog`,不启动推理型探测;`chat` / `query` / `modify` 原为飞书会话任务,现无调用方(`TaskKind` 枚举保留)。
 >
@@ -274,7 +274,7 @@ ProviderAdapter 将工具/活动事件规范化为:
 | `process_registry` | PID、启动时间、签名、Job、childPending、最近观察 |
 | `outbox` | 信封投递的幂等出队表(`OutboxStore`);现役没有生产调用方,完成通知走 `completion-events\` 文件队列,原列出的 GUI/飞书/cc-connect 投递已不存在 |
 
-现役 schema 以 `StorageDatabase`(v6)为准:逻辑上的 `run_commands` 落在 `runs.request_id`(UNIQUE,Start 幂等)与 `runs.cancel_command_id`(Cancel 幂等),没有独立表;另有 `product_state`(布防周期与续跑门禁)和 `quota_snapshots`(额度快照)两张产品表。
+现役 schema 以 `StorageDatabase`(v6)为准:逻辑上的 `run_commands` 落在 `runs.request_id`(UNIQUE,Start 幂等)与 `runs.cancel_command_id`(Cancel 幂等),没有独立表;另有 `product_state`(续跑周期与续跑门禁)和 `quota_snapshots`(额度快照)两张产品表。
 
 事务边界:
 

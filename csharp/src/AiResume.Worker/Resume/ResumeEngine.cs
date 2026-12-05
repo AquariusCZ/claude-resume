@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace AiResume.Worker.Resume;
 
 /// <summary>
-/// 续跑引擎:驱动布防周期状态机,定时探测,观测到限流后按队列逐项目续跑。
+/// 续跑引擎:驱动续跑周期状态机,定时探测,观测到限流后按队列逐项目续跑。
 /// 本类只做驱动与编排,不实现任何状态机/登记表/探测器逻辑(全部复用 CheckerCycle 等既有组件)。
 /// </summary>
 public sealed class ResumeEngine : BackgroundService
@@ -102,7 +102,7 @@ public sealed class ResumeEngine : BackgroundService
     }
 
     /// <summary>
-    /// 单拍逻辑:先对账待终止进程,再按布防周期状态机推进。未布防且无待对账进程时空转。
+    /// 单拍逻辑:先对账待终止进程,再按续跑周期状态机推进。未开启续跑且无待对账进程时空转。
     /// 公开而非 internal 是因为它有两个真实调用方:后台主循环,以及 GUI 的「立即续跑」
     /// (用户不想等下一拍时手动触发一拍);测试也据此直接驱动,无需 InternalsVisibleTo。
     /// </summary>
@@ -145,7 +145,7 @@ public sealed class ResumeEngine : BackgroundService
             Interlocked.CompareExchange(ref _unpersistedPendingRunId, null, unpersistedPending);
         }
 
-        // 1. 加载配置与状态。待终止进程独立于布防周期,即使已经解除布防也必须继续对账。
+        // 1. 加载配置与状态。待终止进程独立于续跑周期,即使已经停止续跑也必须继续对账。
         var config = _configStore.Load();
         CheckerState state;
         try
@@ -269,13 +269,13 @@ public sealed class ResumeEngine : BackgroundService
             });
 
             _logger.LogWarning(
-                "resume.cancel.pending 续跑已失去布防授权,终止未确认并保留门禁,runId={RunId},project={Project}",
+                "resume.cancel.pending 续跑已失去授权(已停止续跑或换了周期),终止未确认并保留门禁,runId={RunId},project={Project}",
                 cancellingRunId,
                 cancellingProjectPath);
             return;
         }
 
-        // 2. 未布防/无周期 → 对账完成后空转。
+        // 2. 未开启续跑/无周期 → 对账完成后空转。
         if (!config.Enabled || !config.Armed || string.IsNullOrEmpty(config.ArmCycleId))
         {
             return;
@@ -294,7 +294,7 @@ public sealed class ResumeEngine : BackgroundService
             return;
         }
 
-        // 一次性周期在 SQLite 已落 done、但配置解除布防尚未落盘时崩溃,会留下
+        // 一次性周期在 SQLite 已落 done、但配置停止续跑尚未落盘时崩溃,会留下
         // armed=true + phase=done。这里只补做解除,绝不能再探测或重放整轮。
         if (!config.Continuous && state.Phase == CheckerState.PhaseDone)
         {
@@ -313,7 +313,7 @@ public sealed class ResumeEngine : BackgroundService
             if (recovered)
             {
                 _logger.LogWarning(
-                    "resume.cycle.recovered 已完成的一次性周期仅补做解除布防,cycleId={CycleId}",
+                    "resume.cycle.recovered 已完成的一次性周期仅补做停止续跑,cycleId={CycleId}",
                     state.CycleId);
             }
 
@@ -442,9 +442,9 @@ public sealed class ResumeEngine : BackgroundService
         var skipped = new List<string>();
         while (true)
         {
-            // 每个项目开始前重新加载配置,并校验"仍然布防 + 周期未变"。
+            // 每个项目开始前重新加载配置,并校验"仍然开启续跑 + 周期未变"。
             // **两个条件缺一不可**:TestCycleActive 只比对 Enabled 与周期 id,**不看 Armed**;
-            // 只用它的话,用户中途点"解除布防"后剩余项目仍会照跑(规格 §3.3.1 要求当拍生效)。
+            // 只用它的话,用户中途点"停止续跑"后剩余项目仍会照跑(规格 §3.3.1 要求当拍生效)。
             var freshConfig = _configStore.Load();
             if (!freshConfig.Armed || !_cycle.TestCycleActive(freshConfig, state.CycleId))
             {
@@ -501,7 +501,7 @@ public sealed class ResumeEngine : BackgroundService
                         return;
                     }
 
-                    // 取证是异步边界：等待期间用户可能解除/重新布防、改项目或模型。
+                    // 取证是异步边界：等待期间用户可能解除/重新开启续跑、改项目或模型。
                     ProductConfig admissionConfig = _configStore.Load();
                     if (!admissionConfig.Armed || !_cycle.TestCycleActive(admissionConfig, state.CycleId))
                     {
@@ -607,7 +607,7 @@ public sealed class ResumeEngine : BackgroundService
                     }
                 }
 
-                // 额度请求是异步边界；等待期间用户可能解除/重新布防或移除项目。
+                // 额度请求是异步边界；等待期间用户可能解除/重新开启续跑或移除项目。
                 // 必须基于请求完成后的配置决定是否写状态、是否启动，不能拿旧周期快照回写。
                 ProductConfig admissionConfig = _configStore.Load();
                 if (!admissionConfig.Armed || !_cycle.TestCycleActive(admissionConfig, state.CycleId))
@@ -874,8 +874,8 @@ public sealed class ResumeEngine : BackgroundService
             }
 
             _logger.LogInformation(
-                "resume.project.done 项目续跑完成,cycleId={CycleId},project={Project},model={Model},status={Status},exitCode={ExitCode}",
-                state.CycleId, project.Name, runModel, result.Status, result.ExitCode);
+                "resume.project.done 项目续跑完成,cycleId={CycleId},project={Project},model={Model},status={Status},exitCode={ExitCode},unknownOutputType={UnknownOutputType}",
+                state.CycleId, project.Name, runModel, result.Status, result.ExitCode, result.UnknownOutputType);
             if (result.Status != "limited")
             {
                 Post(new ResumeNotice(
@@ -985,7 +985,7 @@ public sealed class ResumeEngine : BackgroundService
 
     /// <summary>
     /// 锁内提交周期完成。与项目增删共享同一配置锁：刚有新项目加入时返回 true(队列变化，调用方继续本轮),
-    /// 不能把最新队列尚未完成的状态提交成 done/解除布防。
+    /// 不能把最新队列尚未完成的状态提交成 done/停止续跑。
     /// </summary>
     private bool CompleteCycle(CheckerState state)
     {
@@ -1025,13 +1025,13 @@ public sealed class ResumeEngine : BackgroundService
         {
             case CycleCompletionKind.Disarmed:
                 _logger.LogInformation(
-                    "resume.cycle.disarmed 本轮完成,解除布防,cycleId={CycleId}",
+                    "resume.cycle.disarmed 本轮完成,停止续跑,cycleId={CycleId}",
                     state.CycleId);
                 break;
 
             case CycleCompletionKind.Continuous:
                 _logger.LogInformation(
-                    "resume.cycle.continuous 本轮完成,保持布防,cycleId={CycleId}",
+                    "resume.cycle.continuous 本轮完成,保持续跑开启,cycleId={CycleId}",
                     state.CycleId);
                 break;
 
@@ -1043,7 +1043,7 @@ public sealed class ResumeEngine : BackgroundService
 
             case CycleCompletionKind.Blocked:
                 _logger.LogWarning(
-                    "resume.cycle.blocked 本周期包含不可自动重放的结果,保持布防并等待用户解除后重新布防,cycleId={CycleId}",
+                    "resume.cycle.blocked 本周期包含不可自动重放的结果,保持续跑开启并等待用户停止后重新开启,cycleId={CycleId}",
                     state.CycleId);
                 break;
         }
@@ -1073,7 +1073,7 @@ public sealed class ResumeEngine : BackgroundService
 
     /// <summary>
     /// 需要人知道的等待：额度已恢复、会话却还开在客户端(过了宽限期尾部仍是那条中断,说明原生没有自动继续);
-    /// Claude 登录令牌过期导致读不到额度;账号变化需要重新布防。每件事按稳定键只提醒一次。
+    /// Claude 登录令牌过期导致读不到额度;账号变化需要重新开启续跑。每件事按稳定键只提醒一次。
     /// </summary>
     private void PostAttention(ProductConfig config, CheckerState state, ClaudeProbeResult probe)
     {

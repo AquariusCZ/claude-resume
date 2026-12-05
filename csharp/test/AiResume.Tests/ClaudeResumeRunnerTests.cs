@@ -204,6 +204,14 @@ public sealed class ClaudeResumeRunnerTests : IDisposable
     [InlineData("{\"type\":\"result\",\"is_error\":false}\n{\"type\":\"result\",\"is_error\":true}", "", 0, "exit-null")]
     [InlineData("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"blocked\"}}", "", 1, "limited")]
     [InlineData("{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"other\"}\n{\"type\":\"result\",\"is_error\":false}", "", 0, "exit-null")]
+    // 长时间运行的工具心跳(字段照本机 claude 2.1.300 二进制里的构造取)只是进度信息,不影响成功判定
+    [InlineData("{\"type\":\"tool_progress\",\"tool_use_id\":\"toolu_1\",\"tool_name\":\"Bash\",\"parent_tool_use_id\":null,\"elapsed_time_seconds\":31,\"heartbeat\":true,\"session_id\":\"s\",\"uuid\":\"u\"}\n{\"type\":\"result\",\"is_error\":false}", "", 0, "success")]
+    // 要外部应答的控制请求与没见过的类型照旧按协议异常处理
+    [InlineData("{\"type\":\"control_request\",\"request_id\":\"r\"}\n{\"type\":\"result\",\"is_error\":false}", "", 0, "exit-null")]
+    [InlineData("{\"type\":\"never_seen_before\"}\n{\"type\":\"result\",\"is_error\":false}", "", 0, "exit-null")]
+    // 工具摘要同样只是信息;心跳说明工具已经跑起来了,之后撞限不能当成没动过手去自动重放
+    [InlineData("{\"type\":\"tool_use_summary\",\"summary\":\"s\"}\n{\"type\":\"result\",\"is_error\":false}", "", 0, "success")]
+    [InlineData("{\"type\":\"tool_progress\",\"tool_use_id\":\"toolu_1\",\"tool_name\":\"Bash\",\"heartbeat\":true}\n{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"blocked\"}}", "", 1, "limited-side-effects")]
     public async Task 固定模型执行仅从标准输出取得唯一终态(string stdout, string stderr, int exit, string expected)
     {
         _config.ResumeModel = "claude-fable-5-1";
@@ -215,6 +223,9 @@ public sealed class ClaudeResumeRunnerTests : IDisposable
         Assert.Equal(exit, result.ExitCode);
         Assert.Equal(expected == "success", result.ResultOk);
         if (expected == "exit-null") Assert.True(result.StopRound);
+        // 判成协议异常时留下第一个没见过的类型,否则输出文件一删就无从查起
+        if (stdout.StartsWith("{\"type\":\"control_request", StringComparison.Ordinal)) Assert.Equal("control_request", result.UnknownOutputType);
+        if (expected == "success") Assert.Null(result.UnknownOutputType);
     }
 
     private sealed class IsolatedPlan(string executable) : IProviderExecutionPlan
