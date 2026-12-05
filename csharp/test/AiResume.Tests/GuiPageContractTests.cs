@@ -248,10 +248,35 @@ public sealed class GuiPageContractTests
             let m = AR.loginModel({ ...expired, loginFlow: { state: 'running', startedAtUnix: now - 5 } }, now);
             assert.equal(m.action, 'login'); assert.equal(m.actionBusy, true); assert.equal(m.led, 'bad');
             assert.match(m.note, /登录窗口已打开/);
-            // 窗口以非 0 退出:说出退出码,可以再点一次。
+            // 窗口以非 0 退出(30 分钟内):说明行直接给终端兜底,退出码与完整说法进悬停。
             m = AR.loginModel({ ...expired, loginFlow: { state: 'exited', exitCode: 1, startedAtUnix: now - 60, exitedAtUnix: now - 5 } }, now);
             assert.equal(m.action, 'login'); assert.ok(!m.actionBusy); assert.ok(m.flowExited);
-            assert.match(m.note, /退出码 1/); assert.equal(m.led, 'bad');
+            assert.equal(m.led, 'bad');
+            assert.match(m.note, /\/login/); assert.match(m.note, /再点/); assert.doesNotMatch(m.note, /退出码|\d/);
+            assert.match(m.title, /退出码 1/); assert.match(m.title, /终端运行 claude 后执行 \/login/);
+            m = AR.loginModel({ ...expired, loginFlow: { state: 'exited', exitCode: 1, startedAtUnix: now - 1900, exitedAtUnix: now - 29 * 60 } }, now);
+            assert.ok(m.flowExited); assert.match(m.note, /\/login/);
+            // 直接关掉控制台窗口(STATUS_CONTROL_C_EXIT,有符号/无符号两种读法):说「被关掉了」,说明行不出现那串数字。
+            for (const code of [-1073741510, 3221225786]) {
+              m = AR.loginModel({ ...expired, loginFlow: { state: 'exited', exitCode: code, startedAtUnix: now - 60, exitedAtUnix: now - 5 } }, now);
+              assert.equal(m.action, 'login', String(code)); assert.ok(m.flowExited, String(code));
+              assert.match(m.note, /关掉/, String(code));
+              assert.ok(!m.note.includes(String(code)) && !m.note.includes('1073741510'), m.note);
+              assert.doesNotMatch(m.note, /退出码/, String(code));
+              assert.match(m.title, new RegExp(String(code)), String(code));
+            }
+            // 退出发生在 30 分钟之前(GUI 一直开着、几天后又要登录):当作没发生,和没有 loginFlow 时一模一样。
+            const plain = AR.loginModel(expired, now);
+            for (const flow of [
+              { state: 'exited', exitCode: 1, startedAtUnix: now - 7300, exitedAtUnix: now - 7200 },
+              { state: 'exited', exitCode: -1073741510, startedAtUnix: now - 7300, exitedAtUnix: now - 7200 },
+              { state: 'exited', exitCode: 0, startedAtUnix: now - 7300, exitedAtUnix: now - 7200 },
+              { state: 'exited', exitCode: 1, startedAtUnix: now - 3 * 86400, exitedAtUnix: now - 3 * 86400 + 60 },
+            ]) {
+              m = AR.loginModel({ ...expired, loginFlow: flow }, now);
+              assert.equal(m.note, plain.note, JSON.stringify(flow)); assert.equal(m.title, plain.title, JSON.stringify(flow));
+              assert.ok(!m.flowExited, JSON.stringify(flow)); assert.equal(m.action, 'login');
+            }
             // 窗口以 0 退出、但登录文件仍判为过期/即将到期:不是有效,也不是绿的。
             for (const s of [expired, { verdict: 'LoginExpiring', loginExpiresAtUnix: now + 86400 }, { verdict: 'Ok', serverRejected: true, accountVerified: true }]) {
               m = AR.loginModel({ ...s, loginFlow: { state: 'exited', exitCode: 0, startedAtUnix: now - 60, exitedAtUnix: now - 5 } }, now);
@@ -264,11 +289,19 @@ public sealed class GuiPageContractTests
             assert.equal(m.led, 'ok'); assert.equal(m.action, undefined); assert.doesNotMatch(m.note, /登录窗口/);
             m = AR.loginModel({ verdict: 'Ok', accountVerified: true, loginExpiresAtUnix: now + 30 * 86400, loginFlow: { state: 'running' } }, now);
             assert.equal(m.led, 'ok'); assert.ok(!m.actionBusy);
-            // 打不开窗口(找不到 claude.exe 等):原因显示在说明行,悬停仍有终端兜底。
-            m = AR.loginModel(expired, now, { openProblem: '找不到 Claude Code(claude.exe):请在终端运行 claude 后执行 /login' });
+            // 打不开窗口(找不到 claude.exe 等):30 分钟内原因显示在说明行,悬停仍有终端兜底。
+            const problem = '找不到 Claude Code(claude.exe):请在终端运行 claude 后执行 /login';
+            m = AR.loginModel(expired, now, { openProblem: problem, openProblemAtUnix: now - 5 });
             assert.match(m.note, /找不到 Claude Code/); assert.equal(m.action, 'login'); assert.match(m.title, /找不到 Claude Code/);
+            m = AR.loginModel(expired, now, { openProblem: problem, openProblemAtUnix: now - 29 * 60 });
+            assert.match(m.note, /找不到 Claude Code/);
+            // 2 小时前的旧原因不再显示;没带时间的原因证明不了是这次的,同样不显示。
+            for (const ui of [{ openProblem: problem, openProblemAtUnix: now - 7200 }, { openProblem: problem }]) {
+              m = AR.loginModel(expired, now, ui);
+              assert.equal(m.note, plain.note, JSON.stringify(ui)); assert.equal(m.title, plain.title, JSON.stringify(ui));
+            }
             // 没有要登录的事时,打不开窗口的旧原因不出现。
-            assert.doesNotMatch(AR.loginModel({ verdict: 'Ok', accountVerified: true }, now, { openProblem: '找不到' }).note, /找不到/);
+            assert.doesNotMatch(AR.loginModel({ verdict: 'Ok', accountVerified: true }, now, { openProblem: '找不到', openProblemAtUnix: now }).note, /找不到/);
             """);
 
     [Fact]

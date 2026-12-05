@@ -735,13 +735,19 @@ const AR = (() => {
   /**
    * Claude Code 登录(AI Resume 只读，不刷新):refresh token 到期前提醒，过期标红。
    * 要重新登录的几种状态给 action:'login'(右栏「重新登录」按钮,拉起官方 claude auth login);
-   * s.loginFlow 是本窗口拉起的登录窗口状态,ui.openProblem 是这次没能打开窗口的原因。
+   * s.loginFlow 是本窗口拉起的登录窗口状态,ui.openProblem / ui.openProblemAtUnix 是没能打开窗口的原因与时刻。
+   * 窗口退出(exitedAtUnix 是首次观察到退出的时刻)与打不开的原因都只在 30 分钟内作数:更早的当作没发生,
+   * GUI 开着几天后再要登录时不能还挂着那次旧失败。
    * 只有登录文件判定恢复(verdict 不再需要登录)才会变回有效;登录窗口退出码 0 不算登录成功。
    * unsure:这次读数判断不了(读取中、读取失败、登录文件正被改写),轮询不能据此认定已恢复。
    */
   const LOGIN_NOTE = '点「重新登录」,在浏览器里授权';
   const LOGIN_FALLBACK = '也可以在终端运行 claude 后执行 /login';
+  const LOGIN_RECENT_S = 1800;
+  // 控制台被关闭或 Ctrl+C:STATUS_CONTROL_C_EXIT(0xC000013A),有符号与无符号两种读法。
+  const LOGIN_CLOSED_CODES = [-1073741510, 3221225786];
   const loginTitle = (...parts) => [...parts, LOGIN_FALLBACK].filter(Boolean).join('\n');
+  const loginRecent = (at, now) => num(at) != null && now - at <= LOGIN_RECENT_S;
   function loginModel(s, now, ui) {
     const m = loginVerdictModel(s, now);
     if (m.action !== 'login') return m;
@@ -749,12 +755,18 @@ const AR = (() => {
     // 登录窗口还开着:按钮转「登录中…」,不再叠开第二个。
     if (flow.state === 'running') return { ...m, note: '登录窗口已打开:在浏览器里授权', actionBusy: true };
     const problem = ui && ui.openProblem;
-    if (problem) return { ...m, note: problem, title: [problem, m.title].filter(Boolean).join('\n') };
-    if (flow.state === 'exited') {
+    if (problem && loginRecent(ui.openProblemAtUnix, now)) return { ...m, note: problem, title: [problem, m.title].filter(Boolean).join('\n') };
+    if (flow.state === 'exited' && loginRecent(flow.exitedAtUnix, now)) {
       const code = num(flow.exitCode);
       // 窗口关了而登录文件仍判为要登录:无论退出码是几都没成功,说清楚、让用户再点一次。
-      const note = code != null && code !== 0 ? `登录没有完成(退出码 ${code}),可以再点一次` : '登录窗口已关闭，但登录还没生效,可以再点一次';
-      return { ...m, note, flowExited: true };
+      // 说明行放短句,退出码与终端兜底的完整说法进悬停(m.title 末行就是 LOGIN_FALLBACK)。
+      if (LOGIN_CLOSED_CODES.includes(code)) {
+        return { ...m, note: '登录窗口被关掉了 · 可以再点一次', title: [`登录窗口被关闭(退出码 ${code})`, m.title].join('\n'), flowExited: true };
+      }
+      if (code != null && code !== 0) {
+        return { ...m, note: '没登录成功 · 可再点,或终端 /login', title: [`登录窗口退出码 ${code}`, m.title].join('\n'), flowExited: true };
+      }
+      return { ...m, note: '登录窗口已关闭，但登录还没生效,可以再点一次', flowExited: true };
     }
     return m;
   }
@@ -1984,6 +1996,8 @@ const AR = (() => {
   // ───────── 登录 ─────────
   function renderLogin() {
     const m = AR.loginModel(login, nowUnix(), loginUi());
+    // 登录已恢复(不再要登录、且这次读数判断得了):那次没能打开窗口的原因作废,以后再要登录时不再出现。
+    if (!m.action && !m.unsure) { loginOpenProblem = ''; loginOpenProblemAt = 0; }
     $('loginLed').className = 'led' + (m.led ? ' ' + m.led : '');
     $('loginHead').textContent = m.head;
     $('loginVal').textContent = m.value;
@@ -2001,33 +2015,42 @@ const AR = (() => {
   }
 
   // 「重新登录」:宿主拉起 claude auth login 的控制台窗口(官方命令,打开浏览器授权)。之后每 3 秒重读一次登录状态:
-  // 登录文件判定恢复(视图模型不再给 action)就停,并刷新一次额度;最长等 10 分钟;窗口已退出、再读 2 次仍没恢复也停。
+  // 登录文件判定恢复(视图模型不再给 action)就停,并刷新一次额度;窗口已退出、再读 2 次仍没恢复也停。
+  // 满 10 分钟时最近一次读到窗口还开着就不停,改为每 30 秒读一次;否则到 10 分钟就停。
   // 只有一个定时器,重复点击不会叠加轮询。
-  const LOGIN_POLL_MS = 3000, LOGIN_POLL_LIMIT_MS = 600000;
-  let loginOpening = false, loginOpenProblem = '', loginPollTimer = 0, loginPollUntil = 0, loginExitedReads = 0;
-  const loginUi = () => ({ openProblem: loginOpenProblem });
+  const LOGIN_POLL_MS = 3000, LOGIN_SLOW_POLL_MS = 30000, LOGIN_POLL_LIMIT_MS = 600000;
+  let loginOpening = false, loginOpenProblem = '', loginOpenProblemAt = 0, loginPollTimer = 0, loginPollUntil = 0, loginExitedReads = 0, loginFlowSeen = '', loginPollSlow = false;
+  const loginUi = () => ({ openProblem: loginOpenProblem, openProblemAtUnix: loginOpenProblemAt });
   function stopLoginPoll() {
     if (loginPollTimer) clearTimeout(loginPollTimer);
     loginPollTimer = 0;
   }
   function scheduleLoginPoll() {
     stopLoginPoll();
-    loginPollTimer = setTimeout(pollLogin, LOGIN_POLL_MS);
+    loginPollTimer = setTimeout(pollLogin, loginPollSlow ? LOGIN_SLOW_POLL_MS : LOGIN_POLL_MS);
   }
   async function pollLogin() {
     loginPollTimer = 0;
     await loadLogin();
     if (loginPollTimer || loginOpening) return;   // 等待期间用户又点了一次:那一轮接管
+    // 读取失败的回包不带 loginFlow:沿用最近一次读到的窗口状态。
+    if (login && login.loginFlow && login.loginFlow.state) loginFlowSeen = login.loginFlow.state;
     const m = AR.loginModel(login, nowUnix(), loginUi());
     if (!m.action && !m.unsure) { refreshAll(true); return; }
-    if (m.flowExited && ++loginExitedReads > 2) return;
-    if (Date.now() >= loginPollUntil) return;
+    const late = Date.now() >= loginPollUntil;
+    if (m.flowExited) {
+      if (++loginExitedReads > 2) return;
+    } else if (late && loginFlowSeen !== 'running') {
+      return;
+    }
+    loginPollSlow = late && loginFlowSeen === 'running';
     scheduleLoginPoll();
   }
   async function openLogin() {
     if (loginOpening) return;
     loginOpening = true;
     loginOpenProblem = '';
+    loginOpenProblemAt = 0;
     stopLoginPoll();
     renderLogin();
     let r;
@@ -2035,10 +2058,13 @@ const AR = (() => {
     catch (e) { r = e && e.timeout ? { timeout: true } : { started: false, problem: '没能打开登录窗口:' + ((e && e.message) || e) }; }
     loginOpening = false;
     loginOpenProblem = r.problem || '';
+    loginOpenProblemAt = loginOpenProblem ? nowUnix() : 0;
     // 超时只是前端不再等:窗口可能已经打开,照样轮询,由登录状态里的 loginFlow 说明实际情况。
     if (r.started || r.alreadyRunning || r.timeout) {
       loginPollUntil = Date.now() + LOGIN_POLL_LIMIT_MS;
       loginExitedReads = 0;
+      loginPollSlow = false;
+      loginFlowSeen = (r.loginFlow && r.loginFlow.state) || '';
       await loadLogin();
       scheduleLoginPoll();
     } else {
