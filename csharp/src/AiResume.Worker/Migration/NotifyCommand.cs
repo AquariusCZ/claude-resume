@@ -149,7 +149,7 @@ public static class NotifyCommand
         if (status.Health is { } health)
         {
             string lastAttempt = health.LastAttemptOk switch { true => "成功", false => "失败(" + (health.LastErrorClass ?? "?") + ")", null => "-" };
-            Console.WriteLine($"最近投递: 状态={health.State} 原因={health.Reason ?? "-"} 最近一次尝试={lastAttempt} 最近成功={health.LastSuccessUtc?.ToLocalTime():MM-dd HH:mm} 待发={health.Backlog} 未送达={health.Dead}");
+            Console.WriteLine($"最近投递: 状态={health.State} 原因={health.Reason ?? "-"} 最近一次尝试={lastAttempt} 最近成功={health.LastSuccessUtc?.ToLocalTime():MM-dd HH:mm} 待发={health.Overdue}(队列里共 {health.Backlog} 条) 未送达={health.Dead}");
             if (status.SettingsVerified == false)
             {
                 Console.WriteLine("  注意:最近一次成功之后改过机器人凭据、收件人或 lark-cli,那次成功不再作数;运行 notify test 重新核实。");

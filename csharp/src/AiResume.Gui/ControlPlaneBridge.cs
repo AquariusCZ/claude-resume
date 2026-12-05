@@ -52,6 +52,7 @@ public sealed class ControlPlaneBridge
     private readonly Func<string, IReadOnlyList<string>, IReadOnlyList<ProjectPreview>> _resumePreview;
     private readonly NotifyControlPlane _notify;
     private readonly BudgetGateControl _budget;
+    private readonly ClaudeLoginLauncher _loginLauncher;
 
     public ControlPlaneBridge(
         ProjectCatalog? catalog = null,
@@ -73,7 +74,8 @@ public sealed class ControlPlaneBridge
         Func<string, IReadOnlyList<string>, IReadOnlyList<ProjectPreview>>? resumePreview = null,
         NotifyControlPlane? notifyControl = null,
         Func<bool>? workerPing = null,
-        BudgetGateControl? budgetGate = null)
+        BudgetGateControl? budgetGate = null,
+        ClaudeLoginLauncher? loginLauncher = null)
     {
         _demoMode = demoMode;
         // 选目录必须回到 UI 线程弹原生对话框,由宿主窗口注入;测试注入替身,不弹窗。
@@ -113,6 +115,8 @@ public sealed class ControlPlaneBridge
         _notify = notifyControl ?? new NotifyControlPlane(_configStore);
         // 子代理预检(ADR-0008):mod 在本程序目录下(安装后即安装目录),数据与 Worker 共用同一状态根。
         _budget = budgetGate ?? new BudgetGateControl(_configStore, BudgetGatePaths.Default, new ClaudePluginDirs());
+        // 「重新登录」按钮:拉起 claude auth login 的控制台窗口。测试注入假启动器,绝不真的拉起 claude 或浏览器。
+        _loginLauncher = loginLauncher ?? new ClaudeLoginLauncher();
     }
 
     /// <summary>
@@ -146,6 +150,8 @@ public sealed class ControlPlaneBridge
                 "arm.preview" => await Task.Run(() => PreviewArm(root), cancellationToken).ConfigureAwait(false),
                 "providers.catalog" => new { items = (await Task.Run(() => _providerCatalog(cancellationToken), cancellationToken).ConfigureAwait(false)).Select(p => p.ToPayload()) },
                 "claude.login.status" => await Task.Run(() => ClaudeLoginStatus(), cancellationToken).ConfigureAwait(false),
+                // 找 claude.exe 要扫 PATH、启动进程要走 ShellExecute:同样放到线程池。
+                "claude.login.open" => await Task.Run(() => OpenClaudeLogin(), cancellationToken).ConfigureAwait(false),
                 // notify.* 会扫 PATH、解 DPAPI、拉起 lark-cli:与其它请求一样整个放到线程池,绝不在 UI 线程上做 I/O。
                 "notify.channel" => await Task.Run(() => ChannelPayload(_notify.Describe()), cancellationToken).ConfigureAwait(false),
                 "notify.check" => CheckPayload(await Task.Run(() => _notify.CheckAsync(cancellationToken), cancellationToken).ConfigureAwait(false)),
@@ -255,6 +261,14 @@ public sealed class ControlPlaneBridge
                 subscriptionType = "max",
                 accountVerified = true,
                 problem = "Claude Code 登录将于 11-2 21:55 到期，届时需运行 claude 并 /login",
+            },
+            // 合成模式绝不启动任何进程:按钮点了只回一句说明。
+            "claude.login.open" => new
+            {
+                started = false,
+                alreadyRunning = false,
+                problem = "截图合成模式不打开登录窗口",
+                loginFlow = LoginFlowPayload(ClaudeLoginFlow.None),
             },
             "arm.get" => new
             {
@@ -1473,7 +1487,7 @@ public sealed class ControlPlaneBridge
     // ── 完成通知 → 飞书 ──
     // 只回结论、来源与遮蔽后的标识;凭据实值从不出现在应答里。
 
-    private static object ChannelPayload(NotifyChannelStatus status) => new
+    internal static object ChannelPayload(NotifyChannelStatus status) => new
     {
         larkCliFound = status.LarkCliFound,
         credentialSource = status.CredentialSource,
@@ -1501,7 +1515,8 @@ public sealed class ControlPlaneBridge
                 lastErrorSubtype = health.LastErrorSubtype,
                 lastErrorCode = health.LastErrorCode,
                 lastLogId = health.LastLogId,
-                backlog = health.Backlog,
+                // 界面的「待发」:等了 2 分钟以上还没送出去的。Backlog 含正常的短暂等待,只供 CLI 诊断,不回给界面。
+                overdue = health.Overdue,
                 dead = health.Dead,
                 credentialSource = health.CredentialSource,
                 updatedAtUnix = health.UpdatedAtUtc.ToUnixTimeSeconds(),
@@ -1550,8 +1565,34 @@ public sealed class ControlPlaneBridge
             subscriptionType = status.SubscriptionType,
             accountVerified = status.AccountVerified,
             problem = status.Problem,
+            // 本窗口拉起的 claude auth login 还开着没有;登录是否恢复只看上面的 verdict,退出码 0 不算登录成功。
+            loginFlow = LoginFlowPayload(_loginLauncher.Snapshot()),
         };
     }
+
+    /// <summary>
+    /// 「重新登录」:拉起 <c>claude auth login</c> 的控制台窗口。不登记 process_registry、绝不终止它
+    /// (用户自己的交互窗口,只启动、不监督,见 <see cref="ClaudeLoginLauncher"/>)。
+    /// </summary>
+    private object OpenClaudeLogin()
+    {
+        ClaudeLoginStart result = _loginLauncher.Start();
+        return new
+        {
+            started = result.Started,
+            alreadyRunning = result.AlreadyRunning,
+            problem = result.Problem,
+            loginFlow = LoginFlowPayload(result.Flow),
+        };
+    }
+
+    private static object LoginFlowPayload(ClaudeLoginFlow flow) => new
+    {
+        state = flow.State,
+        exitCode = flow.ExitCode,
+        startedAtUnix = flow.StartedAtUnix,
+        exitedAtUnix = flow.ExitedAtUnix,
+    };
 
     /// <summary>登录文件在这之后被改写过(多半是 /login 或令牌续期):那次拒绝说的是旧令牌,不再作数。</summary>
     private bool CredentialsRewrittenSince(DateTimeOffset atUtc)

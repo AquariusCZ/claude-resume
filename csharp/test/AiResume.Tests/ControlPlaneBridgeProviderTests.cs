@@ -107,6 +107,57 @@ public sealed class ControlPlaneBridgeProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task 重新登录回包形状_登录状态带上登录窗口状态()
+    {
+        string exe = Path.Combine(_root, "bin", "claude.exe");
+        var process = new ClaudeLoginLauncherTests.FakeProcess();
+        var launched = new List<System.Diagnostics.ProcessStartInfo>();
+        var launcher = new ClaudeLoginLauncher(
+            launch: info => { launched.Add(info); return process; },
+            resolveExecutable: () => exe,
+            clock: () => DateTimeOffset.FromUnixTimeSeconds(1_800_000_000));
+        ControlPlaneBridge bridge = CreateBridge(loginLauncher: launcher);
+
+        JsonElement before = Payload(await bridge.HandleAsync("""{"id":"s0","type":"claude.login.status"}""", CancellationToken.None));
+        Assert.Equal("none", before.GetProperty("loginFlow").GetProperty("state").GetString());
+
+        JsonElement opened = Payload(await bridge.HandleAsync("""{"id":"o1","type":"claude.login.open"}""", CancellationToken.None));
+        Assert.True(opened.GetProperty("started").GetBoolean());
+        Assert.False(opened.GetProperty("alreadyRunning").GetBoolean());
+        Assert.False(opened.TryGetProperty("problem", out _));
+        Assert.Equal("running", opened.GetProperty("loginFlow").GetProperty("state").GetString());
+        Assert.Equal(1_800_000_000, opened.GetProperty("loginFlow").GetProperty("startedAtUnix").GetInt64());
+        Assert.Equal("auth login", Assert.Single(launched).Arguments);
+
+        JsonElement again = Payload(await bridge.HandleAsync("""{"id":"o2","type":"claude.login.open"}""", CancellationToken.None));
+        Assert.False(again.GetProperty("started").GetBoolean());
+        Assert.True(again.GetProperty("alreadyRunning").GetBoolean());
+        Assert.Single(launched);
+
+        process.ExitCode = 1;
+        process.HasExited = true;
+        JsonElement after = Payload(await bridge.HandleAsync("""{"id":"s1","type":"claude.login.status"}""", CancellationToken.None));
+        JsonElement flow = after.GetProperty("loginFlow");
+        Assert.Equal("exited", flow.GetProperty("state").GetString());
+        Assert.Equal(1, flow.GetProperty("exitCode").GetInt32());
+        // 登录是否恢复只看登录文件:这里没有登录文件,窗口退出了也不会变成有效。
+        Assert.NotEqual("Ok", after.GetProperty("verdict").GetString());
+
+        // 找不到 claude.exe:不启动,说明里给终端兜底。
+        JsonElement missing = Payload(await CreateBridge().HandleAsync("""{"id":"o3","type":"claude.login.open"}""", CancellationToken.None));
+        Assert.False(missing.GetProperty("started").GetBoolean());
+        Assert.Equal(ClaudeLoginLauncher.NotFoundProblem, missing.GetProperty("problem").GetString());
+        Assert.Equal("none", missing.GetProperty("loginFlow").GetProperty("state").GetString());
+    }
+
+    private static JsonElement Payload(string response)
+    {
+        using JsonDocument document = JsonDocument.Parse(response);
+        Assert.False(document.RootElement.TryGetProperty("error", out JsonElement error) && error.ValueKind != JsonValueKind.Null, response);
+        return document.RootElement.GetProperty("payload").Clone();
+    }
+
+    [Fact]
     public async Task 长期令牌入口已删除()
     {
         ControlPlaneBridge bridge = CreateBridge();
@@ -122,7 +173,8 @@ public sealed class ControlPlaneBridgeProviderTests : IDisposable
         Func<CancellationToken, Task<IReadOnlyList<ProviderObservation>>>? providerCatalog = null,
         Func<CancellationToken, Task<string?>>? folderPicker = null,
         Action<string, string>? requestFailureReporter = null,
-        ClaudeCredentialSource? claudeCredentials = null)
+        ClaudeCredentialSource? claudeCredentials = null,
+        ClaudeLoginLauncher? loginLauncher = null)
     {
         string configRoot = Path.Combine(_root, Guid.NewGuid().ToString("N"), "config");
         Directory.CreateDirectory(configRoot);
@@ -147,6 +199,8 @@ public sealed class ControlPlaneBridgeProviderTests : IDisposable
                 credentialsPath: Path.Combine(_root, "fake-home", ".claude", ".credentials.json"),
                 globalConfigPath: Path.Combine(_root, "fake-home", ".claude.json")),
             requestFailureReporter: requestFailureReporter,
-            providerCatalog: providerCatalog ?? (_ => Task.FromResult<IReadOnlyList<ProviderObservation>>(Array.Empty<ProviderObservation>())));
+            providerCatalog: providerCatalog ?? (_ => Task.FromResult<IReadOnlyList<ProviderObservation>>(Array.Empty<ProviderObservation>())),
+            // 默认也注入一个找不到程序的启动器:任何用例都不可能真的拉起 claude。
+            loginLauncher: loginLauncher ?? new ClaudeLoginLauncher(launch: _ => null, resolveExecutable: () => null));
     }
 }

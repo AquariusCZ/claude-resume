@@ -80,6 +80,11 @@ public sealed class GuiPageContractTests
         Assert.DoesNotContain("布防", html, StringComparison.Ordinal);
         Assert.Contains("hooks.json 并登记信任", html, StringComparison.Ordinal);
         Assert.DoesNotContain("claude.token", html, StringComparison.Ordinal);
+        // 「重新登录」按钮:显隐与禁用都按视图模型,轮询只有一个定时器(重新安排前先清掉旧的)。
+        Assert.Contains("id=\"loginBtn\" hidden>重新登录</button>", html, StringComparison.Ordinal);
+        Assert.Contains("call('claude.login.open'", html, StringComparison.Ordinal);
+        Assert.Contains("btn.hidden = m.action !== 'login';", html, StringComparison.Ordinal);
+        Assert.Contains("function scheduleLoginPoll() {\n    stopLoginPoll();", html.ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.DoesNotContain("feishu.status", html, StringComparison.Ordinal);
         Assert.DoesNotContain("agent.get", html, StringComparison.Ordinal);
     }
@@ -185,7 +190,9 @@ public sealed class GuiPageContractTests
             m = AR.loginModel({ verdict: 'Ok', loginExpiresAtUnix: now + 20 * 86400, accountVerified: false }, now);
             assert.equal(m.led, 'wait');
             m = AR.loginModel({ verdict: 'LoginExpiring', loginExpiresAtUnix: now + 86400 }, now);
-            assert.equal(m.led, 'wait'); assert.ok(m.warnBeacon); assert.match(m.note, /\/login/);
+            assert.equal(m.led, 'wait'); assert.ok(m.warnBeacon);
+            // 主路径是「重新登录」按钮;终端 /login 的兜底说法留在悬停里。
+            assert.equal(m.action, 'login'); assert.match(m.title, /\/login/);
             for (const verdict of ['LoginExpired', 'LoggedOut', 'StoreMoved']) {
               m = AR.loginModel({ verdict }, now);
               assert.equal(m.led, 'bad', verdict); assert.ok(m.badBeacon, verdict);
@@ -197,6 +204,71 @@ public sealed class GuiPageContractTests
             // 登录文件在却读不出(多半正被改写):未核实，不能说「未登录」,也不能把状态灯染红。
             m = AR.loginModel({ verdict: 'Unverified', problem: 'Claude Code 登录文件无法读取' }, now);
             assert.equal(m.head, '未核实'); assert.equal(m.led, ''); assert.ok(!m.badBeacon);
+            """);
+
+    [Fact]
+    public void 重新登录按钮只在要登录时出现_登录窗口退出不等于登录成功()
+        => RunViewModel("""
+            const now = 1800000000;
+            // 要重新登录的四种情况才有按钮:服务端拒绝(Ok / 即将到期 / 令牌待续期之上)、即将到期、已过期、未登录。
+            const need = [
+              { verdict: 'Ok', serverRejected: true, accountVerified: true, loginExpiresAtUnix: now + 20 * 86400 },
+              { verdict: 'TokenExpired', serverRejected: true },
+              { verdict: 'LoginExpiring', serverRejected: true, loginExpiresAtUnix: now + 86400 },
+              { verdict: 'LoginExpiring', loginExpiresAtUnix: now + 86400 },
+              { verdict: 'LoginExpired', loginExpiresAtUnix: now - 60 },
+              { verdict: 'LoggedOut' },
+            ];
+            for (const s of need) {
+              const m = AR.loginModel(s, now);
+              assert.equal(m.action, 'login', JSON.stringify(s));
+              assert.match(m.note, /重新登录/, JSON.stringify(s));
+              assert.match(m.title, /终端运行 claude 后执行 \/login/, JSON.stringify(s));
+              assert.notEqual(m.led, 'ok', JSON.stringify(s));
+              assert.ok(!m.actionBusy, JSON.stringify(s));
+            }
+            // 其余都没有按钮:有效、令牌待续期(打开 Claude Code 就会续)、凭据位置变化(重登也读不到)、未核实、读取失败、读取中。
+            const none = [
+              { verdict: 'Ok', accountVerified: true, loginExpiresAtUnix: now + 20 * 86400 },
+              { verdict: 'Ok', accountVerified: false },
+              { verdict: 'TokenExpired' },
+              { verdict: 'StoreMoved', serverRejected: true },
+              { verdict: 'Unverified' },
+              { verdict: 'LoggedOut-but-unknown' },
+              { error: 'x' },
+              null,
+            ];
+            for (const s of none) assert.equal(AR.loginModel(s, now).action, undefined, JSON.stringify(s));
+            // 读取中、读取失败、登录文件正被改写:判断不了,轮询不能据此当成已恢复。
+            for (const s of [null, { error: 'x' }, { verdict: 'Unverified' }]) assert.ok(AR.loginModel(s, now).unsure, JSON.stringify(s));
+            assert.ok(!AR.loginModel({ verdict: 'Ok', accountVerified: true }, now).unsure);
+
+            // 本窗口拉起的登录窗口还开着:按钮转「登录中…」(禁用),说明行告诉用户去浏览器授权。
+            const expired = { verdict: 'LoginExpired', loginExpiresAtUnix: now - 60 };
+            let m = AR.loginModel({ ...expired, loginFlow: { state: 'running', startedAtUnix: now - 5 } }, now);
+            assert.equal(m.action, 'login'); assert.equal(m.actionBusy, true); assert.equal(m.led, 'bad');
+            assert.match(m.note, /登录窗口已打开/);
+            // 窗口以非 0 退出:说出退出码,可以再点一次。
+            m = AR.loginModel({ ...expired, loginFlow: { state: 'exited', exitCode: 1, startedAtUnix: now - 60, exitedAtUnix: now - 5 } }, now);
+            assert.equal(m.action, 'login'); assert.ok(!m.actionBusy); assert.ok(m.flowExited);
+            assert.match(m.note, /退出码 1/); assert.equal(m.led, 'bad');
+            // 窗口以 0 退出、但登录文件仍判为过期/即将到期:不是有效,也不是绿的。
+            for (const s of [expired, { verdict: 'LoginExpiring', loginExpiresAtUnix: now + 86400 }, { verdict: 'Ok', serverRejected: true, accountVerified: true }]) {
+              m = AR.loginModel({ ...s, loginFlow: { state: 'exited', exitCode: 0, startedAtUnix: now - 60, exitedAtUnix: now - 5 } }, now);
+              assert.notEqual(m.led, 'ok', s.verdict); assert.notEqual(m.head, '有效', s.verdict);
+              assert.equal(m.action, 'login', s.verdict); assert.match(m.note, /还没生效/, s.verdict);
+              assert.doesNotMatch(m.note, /退出码/, s.verdict);
+            }
+            // 只有登录文件判定恢复才变绿:窗口退出码是几都不影响。
+            m = AR.loginModel({ verdict: 'Ok', accountVerified: true, loginExpiresAtUnix: now + 30 * 86400, loginFlow: { state: 'exited', exitCode: 0 } }, now);
+            assert.equal(m.led, 'ok'); assert.equal(m.action, undefined); assert.doesNotMatch(m.note, /登录窗口/);
+            m = AR.loginModel({ verdict: 'Ok', accountVerified: true, loginExpiresAtUnix: now + 30 * 86400, loginFlow: { state: 'running' } }, now);
+            assert.equal(m.led, 'ok'); assert.ok(!m.actionBusy);
+            // 打不开窗口(找不到 claude.exe 等):原因显示在说明行,悬停仍有终端兜底。
+            m = AR.loginModel(expired, now, { openProblem: '找不到 Claude Code(claude.exe):请在终端运行 claude 后执行 /login' });
+            assert.match(m.note, /找不到 Claude Code/); assert.equal(m.action, 'login'); assert.match(m.title, /找不到 Claude Code/);
+            // 没有要登录的事时,打不开窗口的旧原因不出现。
+            assert.doesNotMatch(AR.loginModel({ verdict: 'Ok', accountVerified: true }, now, { openProblem: '找不到' }).note, /找不到/);
             """);
 
     [Fact]
@@ -285,13 +357,36 @@ public sealed class GuiPageContractTests
             assert.equal(AR.notifyModel(list, { ...base, health: null }, {}, now).robot.text, '核验中…');
             assert.equal(AR.notifyModel(list, { ...base, recipientSet: false }, {}, now).robot.led, 'bad');
             assert.equal(AR.notifyModel(list, { ...base, larkCliFound: false }, {}, now).robot.led, 'bad');
-            assert.match(AR.notifyModel(list, { ...base, health: { state: 'healthy', lastSuccessAtUnix: now, backlog: 2, dead: 1 } }, {}, now).note, /待发 2\s· 未送达 1/);
+            assert.match(AR.notifyModel(list, { ...base, health: { state: 'healthy', lastSuccessAtUnix: now, overdue: 2, dead: 1 } }, {}, now).note, /待发 2\s· 未送达 1/);
+            // 正常的短暂等待(Worker 报 overdue 0)不提示:这一行不出现「待发」,悬停也不提;健康文件还没有这个字段时同样不提示。
+            for (const health of [{ state: 'healthy', lastSuccessAtUnix: now, overdue: 0 }, { state: 'healthy', lastSuccessAtUnix: now }]) {
+                m = AR.notifyModel(list, { ...base, health }, {}, now);
+                assert.equal(m.note, '发给 ou_0123…cdef'); assert.doesNotMatch(m.noteTitle, /发出去/);
+            }
 
             assert.equal(AR.workerModel({ workerRunning: true }).cls, 'ok');
             assert.equal(AR.workerModel({ workerRunning: false }).cls, 'bad');
             assert.equal(AR.workerModel({ workerRunning: null }).text, '后台服务未核实');
             assert.equal(AR.workerModel(null).text, '');
             """);
+
+    [Fact]
+    public void 待发只看卡住的条数_从健康状态到界面一路对得上()
+    {
+        // 走真实投影:字段名或映射对不上时界面会静默不显示,只测视图模型发现不了。队列里共 5 条,卡住的 2 条。
+        string channel = JsonSerializer.Serialize(AiResume.Gui.ControlPlaneBridge.ChannelPayload(new AiResume.Worker.Notifications.NotifyChannelStatus(
+            LarkCliFound: true, CredentialSource: "env", AppIdMasked: "cli_a1…7f", LegacyCredentialAvailable: false,
+            RecipientSet: true, RecipientMasked: "ou_0123…cdef",
+            Health: new AiResume.Worker.Notifications.DeliveryHealth { State = "healthy", Backlog = 5, Overdue = 2 },
+            RecipientName: "张三")));
+
+        RunViewModel($$"""
+            const now = Math.floor(Date.now() / 1000);
+            const m = AR.notifyModel({ items: [] }, {{channel}}, {}, now, true);
+            assert.equal(m.note, '发给 张三 · 待发 2');
+            assert.equal(m.noteTitle, '张三 · open_id ou_0123…cdef · 2 条通知等了 2 分钟以上还没发出去');
+            """);
+    }
 
     [Fact]
     public async Task 截图演示态的飞书机器人行显示可送达()

@@ -70,7 +70,14 @@ public sealed class DeliveryHealth
 
     public string? LastLogId { get; set; }
 
+    /// <summary>队列里还没发出去的全部条目,含设计内的等待(稳定期、限额合并、后台任务未完)。只供诊断。</summary>
     public int Backlog { get; set; }
+
+    /// <summary>
+    /// 其中真的卡住了的:等够 <see cref="CompletionNotifier.OverdueAfter"/> 还没送出去,且不在设计内的等待里。
+    /// 界面的「待发 N」只看它,正常的短暂等待不提示,也不让那一行换行跳动。
+    /// </summary>
+    public int Overdue { get; set; }
 
     public int Dead { get; set; }
 
@@ -158,6 +165,9 @@ public sealed class CompletionNotifier
 
     /// <summary>同一限额周期的中断最多攒这么久就发:最新一条满稳定期,或最早一条满 2 分钟(陆续撞墙的会话不无限推迟)。</summary>
     private static readonly TimeSpan LimitGroupCap = TimeSpan.FromMinutes(2);
+
+    /// <summary>事件发生这么久还没送出去,才算卡住、才在界面上提示「待发」。</summary>
+    public static readonly TimeSpan OverdueAfter = TimeSpan.FromMinutes(2);
 
     /// <summary>读不到重置时间时按会话记账的时长:最短的限额窗口(5 小时)。</summary>
     private static readonly TimeSpan SessionLimitKeep = TimeSpan.FromHours(5);
@@ -902,7 +912,8 @@ public sealed class CompletionNotifier
             diagnostics.Add(limitsDiagnostic.Replace("seen_", "limits_", StringComparison.Ordinal));
         }
 
-        health.Backlog = items.Count(item => item.Outcome is NotifyOutcome.Deferred or NotifyOutcome.Failed or NotifyOutcome.Skipped);
+        health.Backlog = items.Count(IsBacklog);
+        health.Overdue = items.Count(item => IsOverdue(item, queue, nowUtc));
         health.Dead = CountDead();
         // 熔断到期但这轮没有可探测的条目时保持 blocked:直到下一次真实尝试给出结论，界面不得提前转绿。
         health.UpdatedAtUtc = nowUtc;
@@ -1009,6 +1020,24 @@ public sealed class CompletionNotifier
 
     private static TimeSpan AgeOf(QueuedEvent item, DateTimeOffset nowUtc) =>
         item.AtUtc is { } at ? nowUtc - at : TimeSpan.MaxValue;
+
+    private static bool IsBacklog(NotifyItemResult item) =>
+        item.Outcome is NotifyOutcome.Deferred or NotifyOutcome.Failed or NotifyOutcome.Skipped;
+
+    /// <summary>
+    /// 设计内的等待不算卡住:稳定期、合进同一条限额消息的其余几条、后台任务未完(合理地暂缓到 30 分钟)。
+    /// 读不出来的事件不在解析后的队列里,不知道等了多久,按卡住算,不能藏起来。
+    /// </summary>
+    private static bool IsOverdue(NotifyItemResult item, IReadOnlyCollection<QueuedEvent> queue, DateTimeOffset nowUtc)
+    {
+        if (!IsBacklog(item) || item.Detail is "settling" or "limit_group" or "background_busy")
+        {
+            return false;
+        }
+
+        QueuedEvent? queued = queue.FirstOrDefault(other => other.EventId == item.EventId);
+        return queued is null || AgeOf(queued, nowUtc) >= OverdueAfter;
+    }
 
     /// <summary>读一项外部事实;没注入或读的时候抛了都按「不知道」——事实读不了不能让一条通知卡住整轮。</summary>
     private T? ReadFact<T>(Func<INotifyFacts, T?> read)

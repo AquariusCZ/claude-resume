@@ -535,6 +535,113 @@ public sealed class NotificationDeliveryTests
         Assert.Equal("unknown", health.LastErrorClass);
     }
 
+    [Fact]
+    public async Task 待发只算真的卡住的_稳定期与后台任务未完的等待不算()
+    {
+        string dir = TestTemp.NewDir("notify-overdue-normal");
+        string events = Path.Combine(dir, "events");
+        WriteEvent(events, "a100000000000001", "done", Now.AddSeconds(-5), session: "s1");
+        // 后台任务还在跑的完成合理地暂缓到 30 分钟:早就过了 2 分钟,但不是卡住。
+        WriteEvent(events, "a100000000000002", "busy", Now.AddMinutes(-10), session: "s2", backgroundBusy: true);
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.Delivered()),
+            () => Now, sendSpacing: TimeSpan.Zero);
+
+        await notifier.SweepAsync("ou_test");
+
+        DeliveryHealth health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal(2, health.Backlog);
+        Assert.Equal(0, health.Overdue);
+    }
+
+    [Fact]
+    public async Task 发送失败的条目发生满两分钟才算待发_送出去后归零()
+    {
+        string dir = TestTemp.NewDir("notify-overdue-failed");
+        string events = Path.Combine(dir, "events");
+        WriteEvent(events, "a200000000000001", "proj", Now.AddSeconds(-30), session: "s1");
+        DateTimeOffset now = Now;
+        bool fail = true;
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(fail ? NotifySendResult.ItemFailure("unknown") : NotifySendResult.Delivered()),
+            () => now, sendSpacing: TimeSpan.Zero);
+
+        await notifier.SweepAsync("ou_test");
+        DeliveryHealth health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal(1, health.Backlog);
+        Assert.Equal(0, health.Overdue);
+
+        // 事件发生后还差 1 秒满 2 分钟。
+        now = Now.AddSeconds(89);
+        await notifier.SweepAsync("ou_test");
+        Assert.Equal(0, DeliveryHealth.TryLoad(notifier.HealthPath)!.Overdue);
+
+        // 正好满 2 分钟,这时它在退避里(Deferred),同样算。
+        now = Now.AddSeconds(90);
+        NotifySweepResult waiting = await notifier.SweepAsync("ou_test");
+        Assert.Contains(waiting.Items, item => item.EventId == "a200000000000001" && item.Detail == "backoff");
+        Assert.Equal(1, DeliveryHealth.TryLoad(notifier.HealthPath)!.Overdue);
+
+        fail = false;
+        now = Now.AddMinutes(20);
+        await notifier.SweepAsync("ou_test");
+        health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal(0, health.Backlog);
+        Assert.Equal(0, health.Overdue);
+    }
+
+    [Fact]
+    public async Task 通道熔断时超时的算待发_刚来的还不算()
+    {
+        string dir = TestTemp.NewDir("notify-overdue-blocked");
+        string events = Path.Combine(dir, "events");
+        WriteEvent(events, "a300000000000001", "old", Now.AddMinutes(-3), session: "s1");
+        WriteEvent(events, "a300000000000002", "new", Now.AddMinutes(-1), session: "s2");
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.ChannelFailure("network")),
+            () => Now, sendSpacing: TimeSpan.Zero);
+
+        await notifier.SweepAsync("ou_test");
+
+        DeliveryHealth health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal("blocked", health.State);
+        Assert.Equal(2, health.Backlog);
+        Assert.Equal(1, health.Overdue);
+    }
+
+    [Fact]
+    public async Task 缺收件人时超时的算待发()
+    {
+        string dir = TestTemp.NewDir("notify-overdue-recipient");
+        string events = Path.Combine(dir, "events");
+        WriteEvent(events, "a400000000000001", "old", Now.AddMinutes(-3), session: "s1");
+        WriteEvent(events, "a400000000000002", "new", Now.AddMinutes(-1), session: "s2");
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.Delivered()),
+            () => Now, sendSpacing: TimeSpan.Zero);
+
+        await notifier.SweepAsync(string.Empty);
+
+        Assert.Equal(1, DeliveryHealth.TryLoad(notifier.HealthPath)!.Overdue);
+    }
+
+    [Fact]
+    public async Task 读不出的事件不知道等了多久_按卡住算()
+    {
+        string dir = TestTemp.NewDir("notify-overdue-unreadable");
+        string events = Path.Combine(dir, "events");
+        WriteEvent(events, "a500000000000001", "locked", Now.AddSeconds(-1), session: "s1");
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.Delivered()),
+            () => Now, sendSpacing: TimeSpan.Zero);
+        using FileStream locked = new(Path.Combine(events, "a500000000000001.json"), FileMode.Open, FileAccess.Read, FileShare.None);
+
+        NotifySweepResult result = await notifier.SweepAsync("ou_test");
+
+        Assert.Contains(result.Items, item => item.Detail == "read_io");
+        Assert.Equal(1, DeliveryHealth.TryLoad(notifier.HealthPath)!.Overdue);
+    }
+
     [Theory]
     [InlineData("claude-opus-5-5", "Opus 5.5")]
     [InlineData("claude-fable-5-1", "Fable 5.1")]

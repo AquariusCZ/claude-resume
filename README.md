@@ -252,11 +252,13 @@ The access token rotates about every 8 hours, and Claude Code renews it whenever
 | **有效** | Logged in, access token valid | — |
 | **有效 · 账号未核实** | No consistent account record yet; resume waits | Open Claude Code once so it writes the account record |
 | **令牌待续期** | Access token expired, login still valid | Open Claude Code once, or keep Remote Control connected |
-| **即将到期** | Login expires within 3 days | Run `claude`, then `/login` |
-| **已过期** / **未登录** | Login expired or cleared, or no login at all | Run `claude`, then `/login` |
-| **被服务端拒绝** | The quota endpoint rejected this machine's login (password changed, removed from the organization, or logged out elsewhere) | Run `claude`, then `/login` |
+| **即将到期** | Login expires within 3 days | Click **重新登录** (or run `claude`, then `/login`) |
+| **已过期** / **未登录** | Login expired or cleared, or no login at all | Click **重新登录** (or run `claude`, then `/login`) |
+| **被服务端拒绝** | The quota endpoint rejected this machine's login (password changed, removed from the organization, or logged out elsewhere) | Click **重新登录** (or run `claude`, then `/login`) |
 | **凭据位置变化** | Claude Code moved its login into Windows Credential Manager, which AI Resume cannot read | Quota stays unverified and resume keeps waiting |
 | **未核实** | The login file exists but couldn't be read this time (most likely Claude Code was rewriting it) | Nothing; it's re-read shortly |
+
+**重新登录** opens a console window running Claude Code's own `claude auth login`, which sends you to the browser to authorize your Claude subscription. The panel re-reads the login every few seconds and refreshes quota once the login file shows a valid login; closing the window without finishing doesn't count as logged in. AI Resume never closes that window for you.
 
 With a Feishu recipient set, the background service reminds you 3 days, 2 days, 1 day and 12 hours before the login expires, and once more when it has; if Claude Code clears the login, it reminds you once a day until the login is back.
 

@@ -444,7 +444,7 @@ dialog::backdrop{background:rgba(38,35,29,.28)}
     <section class="blk" aria-labelledby="loginTitle">
       <h2 id="loginTitle">Claude 登录</h2>
       <div class="kv"><span class="led" id="loginLed"></span><span class="k" id="loginHead">读取中…</span><span class="v" id="loginVal"></span></div>
-      <p class="note" id="loginNote"></p>
+      <div class="tail"><p class="note" id="loginNote"></p><div class="links"><button class="lk" type="button" id="loginBtn" hidden>重新登录</button></div></div>
     </section>
     <section class="blk" aria-labelledby="ntTitle">
       <h2 id="ntTitle">完成通知<span class="aux">→ 飞书</span></h2>
@@ -731,16 +731,41 @@ const AR = (() => {
     return tiles;
   }
 
-  /** Claude Code 登录(AI Resume 只读，不刷新):refresh token 到期前提醒，过期标红。 */
-  function loginModel(s, now) {
-    if (!s) return { led: '', head: '读取中…', value: '', note: '' };
-    if (s.error) return { led: '', head: '未核实', value: '', note: '无法读取登录状态', title: s.error };
+  /**
+   * Claude Code 登录(AI Resume 只读，不刷新):refresh token 到期前提醒，过期标红。
+   * 要重新登录的几种状态给 action:'login'(右栏「重新登录」按钮,拉起官方 claude auth login);
+   * s.loginFlow 是本窗口拉起的登录窗口状态,ui.openProblem 是这次没能打开窗口的原因。
+   * 只有登录文件判定恢复(verdict 不再需要登录)才会变回有效;登录窗口退出码 0 不算登录成功。
+   * unsure:这次读数判断不了(读取中、读取失败、登录文件正被改写),轮询不能据此认定已恢复。
+   */
+  const LOGIN_NOTE = '点「重新登录」,在浏览器里授权';
+  const LOGIN_FALLBACK = '也可以在终端运行 claude 后执行 /login';
+  const loginTitle = (...parts) => [...parts, LOGIN_FALLBACK].filter(Boolean).join('\n');
+  function loginModel(s, now, ui) {
+    const m = loginVerdictModel(s, now);
+    if (m.action !== 'login') return m;
+    const flow = (s && s.loginFlow) || {};
+    // 登录窗口还开着:按钮转「登录中…」,不再叠开第二个。
+    if (flow.state === 'running') return { ...m, note: '登录窗口已打开:在浏览器里授权', actionBusy: true };
+    const problem = ui && ui.openProblem;
+    if (problem) return { ...m, note: problem, title: [problem, m.title].filter(Boolean).join('\n') };
+    if (flow.state === 'exited') {
+      const code = num(flow.exitCode);
+      // 窗口关了而登录文件仍判为要登录:无论退出码是几都没成功,说清楚、让用户再点一次。
+      const note = code != null && code !== 0 ? `登录没有完成(退出码 ${code}),可以再点一次` : '登录窗口已关闭，但登录还没生效,可以再点一次';
+      return { ...m, note, flowExited: true };
+    }
+    return m;
+  }
+  function loginVerdictModel(s, now) {
+    if (!s) return { led: '', head: '读取中…', value: '', note: '', unsure: true };
+    if (s.error) return { led: '', head: '未核实', value: '', note: '无法读取登录状态', title: s.error, unsure: true };
     const login = num(s.loginExpiresAtUnix), access = num(s.accessTokenExpiresAtUnix);
     const until = login ? `至 ${fmtWhen(login, now)}` : '';
     // 服务端刚拒绝过本机令牌(且之后登录文件没再换过):本地时间戳再新也不能说「有效」或「打开 Claude Code 即可续期」。
     if (s.serverRejected && ['Ok', 'LoginExpiring', 'TokenExpired'].includes(s.verdict)) {
-      return { led: 'bad', head: '被服务端拒绝', value: '', note: '终端里运行 claude 后执行 /login',
-        title: '额度接口拒绝了本机的 Claude 登录(改过密码、被移出组织或在别处登出);重新登录前读不到额度,也无法自动续跑', badBeacon: true };
+      return { led: 'bad', head: '被服务端拒绝', value: '', note: LOGIN_NOTE, action: 'login',
+        title: loginTitle('额度接口拒绝了本机的 Claude 登录(改过密码、被移出组织或在别处登出);重新登录前读不到额度,也无法自动续跑'), badBeacon: true };
     }
     switch (s.verdict) {
       case 'Ok':
@@ -749,20 +774,20 @@ const AR = (() => {
         }
         return { led: 'ok', head: '有效', value: until, note: login ? `剩 ${fmtLeft(login - now)} · Claude Code 自动续期` : 'Claude Code 自动续期访问令牌', title: access ? `访问令牌至 ${fmtWhen(access, now)}` : '' };
       case 'LoginExpiring':
-        return { led: 'wait', head: '即将到期', value: until, note: '终端里运行 claude 后执行 /login', title: (s.problem ? s.problem + '\n' : '') + '到期后无法核实额度，也就无法自动续跑', warnBeacon: true };
+        return { led: 'wait', head: '即将到期', value: until, note: LOGIN_NOTE, action: 'login', title: loginTitle(s.problem, '到期后无法核实额度，也就无法自动续跑'), warnBeacon: true };
       case 'TokenExpired':
         return { led: 'wait', head: '令牌待续期', value: until, note: '打开一次 Claude Code 即可自动续期', title: (s.problem ? s.problem + '\n' : '') + '保持手机远程连接也会自动续期' };
       case 'LoginExpired':
-        return { led: 'bad', head: '已过期', value: login ? fmtWhen(login, now) : '', note: '终端里运行 claude 后执行 /login', title: s.problem || '', badBeacon: true };
+        return { led: 'bad', head: '已过期', value: login ? fmtWhen(login, now) : '', note: LOGIN_NOTE, action: 'login', title: loginTitle(s.problem), badBeacon: true };
       case 'LoggedOut':
-        return { led: 'bad', head: '未登录', value: '', note: '终端里运行 claude 后执行 /login', title: s.problem || '', badBeacon: true };
+        return { led: 'bad', head: '未登录', value: '', note: LOGIN_NOTE, action: 'login', title: loginTitle(s.problem), badBeacon: true };
       case 'StoreMoved':
         return { led: 'bad', head: '凭据位置变化', value: '', note: s.problem || 'Claude Code 改用了系统凭据管理器,AI Resume 读不到登录', title: s.problem || '', badBeacon: true };
       case 'Unverified':
         // 登录文件在但这次读不出(多半正被 Claude Code 改写):判断不了，不说「未登录」,也不把状态灯染红。
-        return { led: '', head: '未核实', value: '', note: '登录文件暂时读不出,稍后自动重试', title: s.problem || '' };
+        return { led: '', head: '未核实', value: '', note: '登录文件暂时读不出,稍后自动重试', title: s.problem || '', unsure: true };
       default:
-        return { led: '', head: '未核实', value: '', note: s.problem || '', title: s.problem || '' };
+        return { led: '', head: '未核实', value: '', note: s.problem || '', title: s.problem || '', unsure: true };
     }
   }
 
@@ -899,7 +924,12 @@ const AR = (() => {
         noteTitle = name ? `${channel.recipientName} · open_id ${channel.recipientMasked}`
           : `open_id ${channel.recipientMasked} · 暂未认出名字(只从本机 lark-cli 已登录的用户里认)`;
       }
-      if (channel.health && channel.health.backlog) notes.push(`待发 ${channel.health.backlog}`);
+      // 只提示真的卡住了的;刚完成的那 20 秒稳定期等正常等待不算(判定在 Worker,见 DeliveryHealth.Overdue)。
+      const overdue = channel.health && channel.health.overdue;
+      if (overdue) {
+        notes.push(`待发 ${overdue}`);
+        noteTitle = [noteTitle, `${overdue} 条通知等了 2 分钟以上还没发出去`].filter(Boolean).join(' · ');
+      }
       if (channel.health && channel.health.dead) notes.push(`未送达 ${channel.health.dead}`);
     }
     return { rows, extraHint, robot, app, dialogWhy: dialogWhy(why), note: notes.join(' · '), noteTitle, loading: items == null };
@@ -1952,14 +1982,67 @@ const AR = (() => {
 
   // ───────── 登录 ─────────
   function renderLogin() {
-    const m = AR.loginModel(login, nowUnix());
+    const m = AR.loginModel(login, nowUnix(), loginUi());
     $('loginLed').className = 'led' + (m.led ? ' ' + m.led : '');
     $('loginHead').textContent = m.head;
     $('loginVal').textContent = m.value;
     $('loginNote').textContent = m.note;
     $('loginNote').className = 'note' + (m.led === 'bad' ? ' bad' : m.led === 'wait' ? ' warn' : '');
+    $('loginNote').title = m.title || '';
     $('loginHead').title = m.title || '';
+    const btn = $('loginBtn');
+    const busy = !!m.actionBusy || loginOpening;
+    btn.hidden = m.action !== 'login';
+    btn.disabled = busy;
+    btn.textContent = busy ? '登录中…' : '重新登录';
+    btn.title = busy ? '登录窗口已打开:在浏览器里完成授权后这里会自动刷新' : '打开一个窗口运行 claude auth login(Claude Code 官方登录),在浏览器里授权';
     syncArm();
+  }
+
+  // 「重新登录」:宿主拉起 claude auth login 的控制台窗口(官方命令,打开浏览器授权)。之后每 3 秒重读一次登录状态:
+  // 登录文件判定恢复(视图模型不再给 action)就停,并刷新一次额度;最长等 10 分钟;窗口已退出、再读 2 次仍没恢复也停。
+  // 只有一个定时器,重复点击不会叠加轮询。
+  const LOGIN_POLL_MS = 3000, LOGIN_POLL_LIMIT_MS = 600000;
+  let loginOpening = false, loginOpenProblem = '', loginPollTimer = 0, loginPollUntil = 0, loginExitedReads = 0;
+  const loginUi = () => ({ openProblem: loginOpenProblem });
+  function stopLoginPoll() {
+    if (loginPollTimer) clearTimeout(loginPollTimer);
+    loginPollTimer = 0;
+  }
+  function scheduleLoginPoll() {
+    stopLoginPoll();
+    loginPollTimer = setTimeout(pollLogin, LOGIN_POLL_MS);
+  }
+  async function pollLogin() {
+    loginPollTimer = 0;
+    await loadLogin();
+    if (loginPollTimer || loginOpening) return;   // 等待期间用户又点了一次:那一轮接管
+    const m = AR.loginModel(login, nowUnix(), loginUi());
+    if (!m.action && !m.unsure) { refreshAll(true); return; }
+    if (m.flowExited && ++loginExitedReads > 2) return;
+    if (Date.now() >= loginPollUntil) return;
+    scheduleLoginPoll();
+  }
+  async function openLogin() {
+    if (loginOpening) return;
+    loginOpening = true;
+    loginOpenProblem = '';
+    stopLoginPoll();
+    renderLogin();
+    let r;
+    try { r = await call('claude.login.open', {}, 20000); }
+    catch (e) { r = e && e.timeout ? { timeout: true } : { started: false, problem: '没能打开登录窗口:' + ((e && e.message) || e) }; }
+    loginOpening = false;
+    loginOpenProblem = r.problem || '';
+    // 超时只是前端不再等:窗口可能已经打开,照样轮询,由登录状态里的 loginFlow 说明实际情况。
+    if (r.started || r.alreadyRunning || r.timeout) {
+      loginPollUntil = Date.now() + LOGIN_POLL_LIMIT_MS;
+      loginExitedReads = 0;
+      await loadLogin();
+      scheduleLoginPoll();
+    } else {
+      renderLogin();
+    }
   }
 
   // ───────── 完成通知 ─────────
@@ -2378,6 +2461,7 @@ const AR = (() => {
   $('dryBtn').addEventListener('click', showPreview);
   $('fsOpen').addEventListener('click', openFeishu);
   $('fsTest').addEventListener('click', sendTest);
+  $('loginBtn').addEventListener('click', openLogin);
   $('providerSel').addEventListener('change', () => {
     providerId = $('providerSel').value;
     chosen.clear(); previews.clear(); previewGeneration++;

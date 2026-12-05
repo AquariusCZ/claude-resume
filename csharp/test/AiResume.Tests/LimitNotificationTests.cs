@@ -57,6 +57,29 @@ public sealed class LimitNotificationTests
     }
 
     [Fact]
+    public async Task 合成一条的限额中断卡住时只算一条待发()
+    {
+        string dir = TestTemp.NewDir("notify-cycle-overdue");
+        string events = Path.Combine(dir, "events");
+        DateTimeOffset resets = Now.AddDays(2);
+        var facts = new FakeFacts { Arm = NotArmed };
+        facts.Limits[@"C:\t\a.jsonl"] = new LimitFacts("seven_day", resets, "claude-opus-5-5");
+        facts.Limits[@"C:\t\b.jsonl"] = new LimitFacts("seven_day", resets, "claude-opus-5-5");
+        Write(events, "2100000000000001", "ledger-api", Now.AddMinutes(-4), "sa", kind: "failure", error: "rate_limit", transcript: @"C:\t\a.jsonl");
+        Write(events, "2100000000000002", "atlas-docs", Now.AddMinutes(-3), "sb", kind: "failure", error: "rate_limit", transcript: @"C:\t\b.jsonl");
+        var notifier = new CompletionNotifier(events, Path.Combine(dir, "seen.json"),
+            (_, _, _, _) => Task.FromResult(NotifySendResult.ChannelFailure("network")),
+            () => Now, sendSpacing: TimeSpan.Zero, facts: facts);
+
+        NotifySweepResult result = await notifier.SweepAsync("ou_test");
+
+        Assert.Contains(result.Items, i => i.EventId == "2100000000000002" && i.Detail == "limit_group");
+        DeliveryHealth health = DeliveryHealth.TryLoad(notifier.HealthPath)!;
+        Assert.Equal(2, health.Backlog);
+        Assert.Equal(1, health.Overdue);
+    }
+
+    [Fact]
     public async Task 同一会话同一限额周期只提醒一次_同时撞上的合成一条_别的会话撞上同周期照样提醒()
     {
         string dir = TestTemp.NewDir("notify-cycle");
